@@ -1,0 +1,211 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Release tag (leave empty to use v<package.json version>)'
+        required: false
+        default: ''
+      draft:
+        description: 'Create as draft release'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify Release
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.meta.outputs.version }}
+      tag: ${{ steps.meta.outputs.tag }}
+      prerelease: ${{ steps.meta.outputs.prerelease }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Resolve version and validate tag
+        id: meta
+        shell: bash
+        env:
+          INPUT_TAG: ${{ inputs.tag }}
+        run: |
+          VERSION=$(node -p "require('./package.json').version")
+          if [ "${GITHUB_EVENT_NAME}" = "push" ]; then
+            TAG="${GITHUB_REF_NAME}"
+          elif [ -n "${INPUT_TAG}" ]; then
+            TAG="${INPUT_TAG}"
+          else
+            TAG="v${VERSION}"
+          fi
+
+          if [ "${TAG}" != "v${VERSION}" ]; then
+            echo "::error::Tag (${TAG}) does not match package.json version (v${VERSION})"
+            exit 1
+          fi
+
+          PRERELEASE="false"
+          if [[ "${TAG}" == *-* ]]; then
+            PRERELEASE="true"
+          fi
+
+          echo "version=${VERSION}" >> "$GITHUB_OUTPUT"
+          echo "tag=${TAG}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=${PRERELEASE}" >> "$GITHUB_OUTPUT"
+          echo "Resolved release tag=${TAG}, version=${VERSION}, prerelease=${PRERELEASE}"
+
+      - name: Verify DSH plugin manifest, syntax and package bundle
+        run: npm run verify:pack
+
+      - name: Run offline smoke tests
+        run: npm test
+
+  release:
+    name: Publish GitHub Release
+    needs: verify
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Build DSH plugin release archives
+        shell: bash
+        env:
+          VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist stage
+
+          RAW_TGZ=$(npm pack --pack-destination dist --json | node -e "const d = JSON.parse(require('node:fs').readFileSync(0, 'utf8')); console.log(d[0].filename)")
+          TGZ_NAME="dsh-stock-watch-${VERSION}.tgz"
+          ZIP_NAME="dsh-stock-watch-${VERSION}.zip"
+          mv "dist/${RAW_TGZ}" "dist/${TGZ_NAME}"
+
+          # Build a clean zip from the packed tarball so only runtime files are shipped.
+          tar -xzf "dist/${TGZ_NAME}" -C stage
+          mv stage/package stage/stock-watch
+          (cd stage && zip -rq "../dist/${ZIP_NAME}" stock-watch)
+
+          (cd dist && sha256sum "${TGZ_NAME}" "${ZIP_NAME}" > SHA256SUMS.txt)
+          ls -lh dist/
+          cat dist/SHA256SUMS.txt
+
+      - name: Publish GitHub Release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ needs.verify.outputs.tag }}
+          VERSION: ${{ needs.verify.outputs.version }}
+          PRERELEASE: ${{ needs.verify.outputs.prerelease }}
+          IS_DRAFT: ${{ inputs.draft == true }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          TGZ_NAME="dsh-stock-watch-${VERSION}.tgz"
+          ZIP_NAME="dsh-stock-watch-${VERSION}.zip"
+          TGZ_URL="https://github.com/${REPO}/releases/download/${TAG}/${TGZ_NAME}"
+
+          cat > dist/install-notes.md <<EOF
+          ## DSH 安装方式
+
+          ### 方式一：通过 Git 标签安装
+          \`\`\`bash
+          dsh plugin --profile web add git+https://github.com/${REPO}.git#${TAG}
+          \`\`\`
+
+          ### 方式二：通过 Release 压缩包安装
+          \`\`\`bash
+          dsh plugin --profile web add ${TGZ_URL}
+          \`\`\`
+
+          ### 方式三：本地解压目录安装
+          下载并解压 \`${ZIP_NAME}\`，在 DSH 会话中执行：
+          \`\`\`text
+          plugin_manager install_bundle target=<解压后的 stock-watch 绝对路径>
+          \`\`\`
+
+          > 校验和见附件 \`SHA256SUMS.txt\`。
+          EOF
+
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" \
+              "dist/${TGZ_NAME}" \
+              "dist/${ZIP_NAME}" \
+              "dist/SHA256SUMS.txt" \
+              --clobber
+          else
+            INSTALL_NOTES=$(cat dist/install-notes.md)
+            ARGS=(
+              release create "${TAG}"
+              "dist/${TGZ_NAME}"
+              "dist/${ZIP_NAME}"
+              "dist/SHA256SUMS.txt"
+              --target "${GITHUB_SHA}"
+              --title "Stock Radar ${TAG}"
+              --generate-notes
+              --notes "${INSTALL_NOTES}"
+            )
+            if [ "${PRERELEASE}" = "true" ]; then
+              ARGS+=(--prerelease)
+            fi
+            if [ "${IS_DRAFT}" = "true" ]; then
+              ARGS+=(--draft)
+            fi
+            gh "${ARGS[@]}"
+          fi
+
+  publish-npm:
+    name: Publish to npm (Optional)
+    needs: [verify, release]
+    if: vars.ENABLE_NPM_PUBLISH == 'true' && inputs.draft != true
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          registry-url: 'https://registry.npmjs.org'
+
+      - name: Guard against publishing private or @local package
+        run: |
+          node -e "
+            const pkg = require('./package.json');
+            if (pkg.private) { console.error('package.json has private: true'); process.exit(1); }
+            if (pkg.name.startsWith('@local/')) { console.error('Rename @local/ scope before npm publish'); process.exit(1); }
+          "
+
+      - name: Publish package to npm
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: npm publish --provenance --access public

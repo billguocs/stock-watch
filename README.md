@@ -14,12 +14,30 @@ DSH（DeepSeek Harness）的个股追踪插件：自选管理、行情与建议�
 
 ## 安装
 
+```bash
+# 方式一：通过 DSH CLI 直接从 GitHub 安装（推荐）
+dsh plugin --profile web add git+https://github.com/billguocs/stock-watch.git
+
+# 或指定 Release 标签 / 压缩包
+dsh plugin --profile web add git+https://github.com/billguocs/stock-watch.git#v1.1.0
+```
+
 ```powershell
-# 在 DSH 会话中让 agent 安装本地目录
+# 方式二：在 DSH 会话中让 agent 安装本地目录
 plugin_manager install_bundle target=E:\harnessWorkSpace\default\stock-watch
 ```
 
 或把目录加入 profile 的 `dsh.profile.bundles`。Host 代码已接入热重载（见「开发时热重载」），首次启用 HMR 需重启一次 DSH；客户端面板刷新页面即可。
+
+## 本地校验与发布工作流
+
+```bash
+# 运行完整 CI 检查（插件清单/补丁/客户端 ID 校验、语法与打包检查、离线冒烟测试）
+npm run ci
+```
+
+- **CI（`.github/workflows/ci.yml`）**：每次推送到 `main` 或发起 PR 时，在 Ubuntu（Node 20/22）和 Windows（Node 22）上运行 `npm run verify:pack` 与 `npm test`，并上传预览 `.tgz` 产物。
+- **Release（`.github/workflows/release.yml`）**：同步更新 `package.json` 的 `version` 后推送 `v<version>` 标签（例如 `git tag v1.2.0 && git push origin v1.2.0`），自动校验版本一致性并发布 GitHub Release（附 `dsh-stock-watch-<version>.tgz`、`dsh-stock-watch-<version>.zip` 与 `SHA256SUMS.txt`）。若后续切换为公开 npm 包名并移除 `private: true`，可在仓库 Variables 中设置 `ENABLE_NPM_PUBLISH=true` 并配置 `NPM_TOKEN` 开启自动发布。
 
 ## 数据位置
 

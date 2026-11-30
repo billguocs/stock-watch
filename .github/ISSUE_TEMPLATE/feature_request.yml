@@ -1,0 +1,24 @@
+name: Feature Request
+description: 提交新功能或优化建议
+labels:
+  - enhancement
+body:
+  - type: textarea
+    id: summary
+    attributes:
+      label: 需求描述
+      description: 希望新增什么能力或优化什么体验？
+    validations:
+      required: true
+  - type: textarea
+    id: scenario
+    attributes:
+      label: 使用场景
+      description: 在什么盯盘、分析、推送或复盘场景下会用到？
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: 期望方案（可选）
+      description: 如果已有想法（如规则参数、输出章节、数据源等），欢迎补充。
