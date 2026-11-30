@@ -1,0 +1,31 @@
+{
+  "name": "@local/dsh-stock-watch",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "description": "个股雷达：自选 A股/ETF/港股、行情与建议、定时任务、异动监控、推送与复盘；多数据源自动切换。",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "lib/*.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "README.md"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true
+    }
+  }
+}

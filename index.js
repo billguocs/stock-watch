@@ -1,0 +1,2069 @@
+/**
+ * 个股雷达 / Stock Radar — Host half.
+ *
+ * Owns the durable watchlist, the multi-source scan pipeline, the rule-based
+ * suggestion model, a cron scanner, a loopback JSON API consumed by the Client
+ * half, and one agent tool that shares the same operations.
+ */
+
+import * as Market from './lib/market.js'
+import { computeForecast } from './lib/forecast.js'
+import { createSources, loadMarket } from './lib/sources.js'
+import { resolveStock, searchStocks } from './lib/discovery.js'
+import { extractCodes, extractNames, normalizeJson, previewEntries, splitTokens } from './lib/importer.js'
+import { readImageText, saveImage, hasVisionBridge } from './lib/vision.js'
+import { CHANNEL_LABEL, PUSH_CHANNELS, sendPush } from './lib/notify.js'
+import { createTaskEngine } from './lib/tasks.js'
+import { createIntradayType } from './lib/intraday.js'
+import { createLlmRunner } from './lib/llm.js'
+import { createLlmTaskType } from './lib/llm-task.js'
+import { createFlowType, normalizePipeline } from './lib/flow.js'
+import { evaluateRuleSet, normalizeRuleSet, builtinRuleSets, ruleCatalog } from './lib/rules.js'
+import { COLLECT_BLOCKS, blockSummary, collect } from './lib/collect.js'
+import { PROMPT_BLOCKS } from './lib/deps.js'
+import { PROMPT_VARIABLES, normalizeAgent, builtinAgents } from './lib/agents.js'
+import { SECTION_CATALOG, normalizeOutputTemplate, previewTemplate, builtinOutputTemplates } from './lib/render.js'
+import { allTemplates, saveTemplate, deleteTemplate, TEMPLATE_KINDS } from './lib/templates.js'
+import { buildSchedule, normalizeSchedule } from './lib/schedule.js'
+import { createAnomalyMonitor } from './lib/anomaly.js'
+import { localDate, reviewRecords } from './lib/review.js'
+import { analyzeRun, summarizeReports } from './lib/report.js'
+import { buildProposal } from './lib/audit.js'
+import { cronMatches, minuteKey, parseCron } from './lib/cron.js'
+import { createSaver, dataDir, loadState, loadStateFailure } from './lib/store.js'
+import { isLoopback, readBody, sendJSON } from './lib/http.js'
+
+export const inject = ['webServer']
+
+const API_PREFIX = '/stock-watch/api'
+const MAX_STOCKS = 50
+const KLINE_TTL = 10 * 60_000
+const BOARD_TTL = 10 * 60_000
+const NEWS_TTL = 30 * 60_000
+const QUOTE_TTL = 25_000
+const TICK_MS = 30_000
+
+export const SOURCE_LABELS = { eastmoney: '东方财富', tencent: '腾讯行情' }
+
+function inSession(kind, date) {
+  const day = date.getDay()
+  if (day === 0 || day === 6) return false
+  const minutes = date.getHours() * 60 + date.getMinutes()
+  if (kind === 'hk') {
+    return (minutes >= 9 * 60 + 15 && minutes <= 12 * 60) || (minutes >= 13 * 60 && minutes <= 16 * 60 + 10)
+  }
+  return (minutes >= 9 * 60 + 15 && minutes <= 11 * 60 + 30) || (minutes >= 13 * 60 && minutes <= 15 * 60 + 5)
+}
+
+/**
+ * A quote with no price is either pre-open or suspended. Both keep the last
+ * close as the working price so suggestions and the panel stay meaningful.
+ */
+export function normalizeQuote(raw, kind, now = new Date()) {
+  if (!raw) return null
+  const quote = { ...raw, kind }
+  if (raw.price !== null && raw.price !== undefined) {
+    quote.state = 'live'
+    return quote
+  }
+  if (!raw.prevClose) {
+    quote.state = 'unknown'
+    return quote
+  }
+  quote.price = raw.prevClose
+  quote.change = 0
+  quote.changePct = 0
+  quote.state = inSession(kind, now) ? 'suspended' : 'preopen'
+  return quote
+}
+
+async function mapLimit(items, limit, worker) {
+  const results = new Array(items.length)
+  let cursor = 0
+  const runners = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    for (;;) {
+      const index = cursor
+      cursor += 1
+      if (index >= items.length) return
+      try {
+        results[index] = await worker(items[index], index)
+      } catch (error) {
+        results[index] = { error: error instanceof Error ? error.message : String(error) }
+      }
+    }
+  })
+  await Promise.all(runners)
+  return results
+}
+
+export function apply(ctx) {
+  const state = loadState()
+  const saver = createSaver(() => state)
+  const sources = createSources(() => state, () => saver.schedule())
+  let scanning = false
+  let lastQuoteFetch = 0
+  let lastAutoQuoteAt = 0
+  let lastCronMinute = ''
+  const cache = new Map()
+  const pendingImports = new Map()
+
+  const persist = () => saver.schedule()
+
+  const taskEngine = createTaskEngine({
+    getState: () => state,
+    persist,
+    sources,
+    scanAll,
+    getStocks: () => publicPayload().stocks,
+    refreshMarket,
+    deliver,
+    review: reviewHistory,
+  })
+
+  const llm = createLlmRunner(ctx)
+
+  taskEngine.registerType(
+    createFlowType({
+      getState: () => state,
+      persist,
+      sources,
+      scanAll,
+      llm,
+      refreshMarket,
+    }),
+  )
+
+  taskEngine.registerType(
+    createIntradayType({
+      getState: () => state,
+      persist,
+      sources,
+      scanAll,
+    }),
+  )
+
+  taskEngine.registerType(
+    createLlmTaskType({
+      getState: () => state,
+      persist,
+      sources,
+      scanAll,
+      llm,
+      refreshMarket,
+    }),
+  )
+
+  /**
+   * Built-in rule sets, agents and output templates live in code; persisted
+   * copies only carry user edits. When a release adds rule kinds or output
+   * sections, merge them into the persisted built-in records so existing tasks
+   * pick the additions up without a manual reset.
+   */
+  function upgradeBuiltinEntities() {
+    let changed = false
+    const sets = new Map(builtinRuleSets().map((item) => [item.id, item]))
+    for (const set of state.ruleSets || []) {
+      if (!set.builtin) continue
+      const fresh = sets.get(set.id)
+      if (!fresh) continue
+      const kinds = new Set((set.rules || []).map((rule) => rule.kind))
+      const missing = (fresh.rules || []).filter((rule) => !kinds.has(rule.kind))
+      if (missing.length) {
+        set.rules = [...(set.rules || []), ...missing]
+        changed = true
+      }
+    }
+
+    const agents = new Map(builtinAgents().map((item) => [item.id, item]))
+    for (const agent of state.agents || []) {
+      if (!agent.builtin) continue
+      const fresh = agents.get(agent.id)
+      if (!fresh) continue
+      if (String(agent.prompt || '').includes('{{sector}}')) continue
+      agent.prompt = fresh.prompt
+      agent.system = fresh.system
+      agent.discipline = fresh.discipline
+      changed = true
+    }
+
+    const templates = new Map(builtinOutputTemplates().map((item) => [item.id, item]))
+    for (const template of state.outputTemplates || []) {
+      if (!template.builtin) continue
+      const fresh = templates.get(template.id)
+      if (!fresh) continue
+      const sections = Array.isArray(template.sections) ? [...template.sections] : []
+      const added = fresh.sections.filter((id) => !sections.includes(id))
+      if (!added.length) continue
+      for (const id of added) {
+        const at = fresh.sections.indexOf(id)
+        const next = fresh.sections.slice(at + 1).find((candidate) => sections.includes(candidate))
+        sections.splice(next ? sections.indexOf(next) : sections.length, 0, id)
+      }
+      template.sections = sections
+      changed = true
+    }
+
+    return changed
+  }
+
+  /**
+   * WorkBuddy「盯盘助手」is two tasks now: the deterministic rule engine and
+   * the model-driven one. Both start from the same five key slots and can be
+   * edited independently (schedule, thresholds, prompt, model).
+   */
+  function ensureDefaultTasks() {
+    // A failed load falls back to defaultState(); writing that back would wipe
+    // the user's real file. Leave the file untouched so the corrupt-copy can be
+    // repaired manually instead.
+    if (loadStateFailure()) {
+      console.warn('[stock-watch] skip default task seeding because state load failed:', loadStateFailure())
+      return
+    }
+    state.tasks = state.tasks || []
+    let touched = upgradeBuiltinEntities()
+
+    // Migrate pre-pipeline tasks: rule tasks run the built-in rule set, model
+    // tasks run the built-in trader agent.
+    for (const task of state.tasks) {
+      if (!task.schedule || typeof task.schedule !== 'object') {
+        task.schedule = normalizeSchedule(null, task.cron)
+        touched = true
+      }
+      if (task.id === 'task-intraday-watch' && task.name === '盯盘助手') {
+        task.name = '盯盘助手 · 规则'
+        touched = true
+      }
+      if (!task.pipeline) {
+        const agentMode = task.type === 'llm-watch' || Boolean(task.prompt)
+        task.pipeline = normalizePipeline({
+          analyze: { mode: agentMode ? 'agent' : 'rule', agentId: agentMode ? 'agent-trader' : '', ruleSetId: agentMode ? '' : 'rs-intraday' },
+          output: { templateId: agentMode ? 'ot-html' : 'ot-markdown', html: true },
+        })
+        task.type = 'flow'
+        touched = true
+      } else if (task.type !== 'flow') {
+        task.type = 'flow'
+        touched = true
+      }
+    }
+
+    if (!state.tasks.some((task) => task.id === 'task-intraday-watch')) {
+      state.tasks.push(
+        taskEngine.normalizeTask({
+          id: 'task-intraday-watch',
+          name: '盯盘助手 · 规则',
+          type: 'flow',
+          cron: '*/10 9-15 * * 1-5',
+          schedule: { mode: 'times', times: ['09:40', '10:30', '13:10', '14:30', '15:40'], days: 'trading' },
+          pipeline: {
+            collect: { blocks: ['quotes', 'indices', 'breadth', 'market', 'technical'] },
+            analyze: { mode: 'rule', ruleSetId: 'rs-intraday', agentId: '' },
+            output: { templateId: 'ot-markdown', html: true },
+          },
+          outputs: ['panel', 'push', 'file'],
+          enabled: true,
+        }),
+      )
+      touched = true
+    }
+    if (!state.tasks.some((task) => task.id === 'task-llm-watch')) {
+      const fallback = llm.defaultSelection()
+      state.tasks.push(
+        taskEngine.normalizeTask({
+          id: 'task-llm-watch',
+          name: '盯盘助手 · 大模型',
+          type: 'flow',
+          cron: '0 9 * * 1-5',
+          schedule: { mode: 'times', times: ['09:40', '10:30', '13:10', '14:30', '15:40'], days: 'trading' },
+          pipeline: {
+            collect: { blocks: ['quotes', 'indices', 'breadth', 'market'] },
+            analyze: { mode: 'agent', agentId: 'agent-trader', ruleSetId: '' },
+            output: { templateId: 'ot-html', html: true },
+          },
+          provider: fallback?.provider || '',
+          model: fallback?.model || '',
+          outputs: ['panel', 'push', 'file'],
+          enabled: false,
+        }),
+      )
+      touched = true
+    }
+    if (touched) {
+      state.tasks = state.tasks.map((task) => taskEngine.normalizeTask(task))
+      persist()
+    }
+  }
+  ensureDefaultTasks()
+
+  const anomalyMonitor = createAnomalyMonitor({
+    getState: () => state,
+    persist,
+    sources,
+    deliver,
+  })
+
+  async function refreshMarket() {
+    const market = await loadMarket(sources).catch(() => null)
+    if (market) {
+      state.market = market
+      persist()
+    }
+    return market || state.market
+  }
+
+  function benchmarkFor(kind) {
+    if (!state.market) return null
+    const index = (state.market.indices || []).find(
+      (entry) => entry.secid === (kind === 'hk' ? '124.HSTECH' : '1.000001'),
+    )
+    return index ? index.price : null
+  }
+
+  async function reviewHistory(days = 7) {
+    const windowDays = Math.max(1, Math.min(90, Number(days) || 7))
+    const cutoff = Date.now() - windowDays * 86_400_000
+    const records = (state.history || [])
+      .filter((entry) => entry.at >= cutoff && entry.price && entry.bench)
+      .map((entry) => ({
+        ...entry,
+        secid: entry.secid || findStock(entry.code)?.secid || null,
+        date: entry.date || localDate(new Date(entry.at)),
+      }))
+      .filter((entry) => entry.secid)
+    if (records.length === 0) return { total: 0, windows: {}, actions: {}, records: [] }
+
+    const codes = [...new Set(records.map((entry) => entry.secid))]
+    const barsByCode = new Map()
+    await mapLimit(codes, 3, async (secid) => {
+      const kind = records.find((entry) => entry.secid === secid)?.kind || 'astock'
+      const result = await cached(`review:kline:${secid}`, 30 * 60_000, () =>
+        sources.kline({ secid, kind }, 120),
+      ).catch(() => ({ bars: [] }))
+      barsByCode.set(secid, result.bars || [])
+    })
+    const [aBars, hkBars] = await Promise.all([
+      cached('review:bench:astock', 30 * 60_000, () => sources.klineSecid('1.000001', 120)).catch(() => ({ bars: [] })),
+      cached('review:bench:hk', 30 * 60_000, () => sources.klineSecid('124.HSTECH', 120)).catch(() => ({ bars: [] })),
+    ])
+    return reviewRecords({
+      records,
+      barsByCode,
+      bench: { astock: aBars.bars || [], hk: hkBars.bars || [] },
+      windows: [1, 3, 5],
+    })
+  }
+
+  async function reportForRun(runId, force = false) {
+    const run = (state.taskRuns || []).find((entry) => entry.id === runId)
+    if (!run) throw new Error('运行记录不存在')
+    if (run.status === 'error') throw new Error('该次运行失败，没有可复盘的结论')
+    const saved = state.reportAnalysis?.[runId]
+    if (saved && !force && Date.now() - (Number(saved.at) || 0) < 30 * 60_000) return saved.analysis
+    const analysis = await analyzeRun(run, { state, sources })
+    state.reportAnalysis = state.reportAnalysis || {}
+    state.reportAnalysis[runId] = { at: Date.now(), analysis }
+    persist()
+    return analysis
+  }
+
+  async function reportStats({ days = 30, taskId = '', limit = 40, force = false } = {}) {
+    const windowDays = Math.max(1, Math.min(90, Number(days) || 30))
+    const cutoff = Date.now() - windowDays * 86_400_000
+    const runs = (state.taskRuns || [])
+      .filter((run) => Number(run.at) >= cutoff && (!taskId || run.taskId === taskId))
+      .filter((run) => run.status === 'ok' || (run.status == null && run.ok === true))
+      .filter((run) => (Array.isArray(run.decisions) && run.decisions.length > 0) || looksLikeDecisions(run.output))
+      .slice(0, Math.max(1, Math.min(60, Number(limit) || 40)))
+    const analyses = []
+    const shared = new Map()
+    let skipped = 0
+    for (const run of runs) {
+      try {
+        const saved = state.reportAnalysis?.[run.id]
+        const analysis =
+          saved && !force && Date.now() - (Number(saved.at) || 0) < 30 * 60_000
+            ? saved.analysis
+            : await analyzeRun(run, { state, sources, cache: shared })
+        analyses.push(analysis)
+      } catch {
+        skipped += 1
+      }
+    }
+    return {
+      stats: summarizeReports(analyses),
+      runs: runs.map((run) => ({
+        id: run.id,
+        taskId: run.taskId,
+        taskName: run.taskName,
+        at: run.at,
+        title: run.title,
+        summary: run.summary,
+        trigger: run.trigger,
+        status: run.status,
+      })),
+      scanned: runs.length,
+      analyzed: analyses.length,
+      skipped,
+      days: windowDays,
+      analyzedAt: Date.now(),
+    }
+  }
+
+  function auditTargetFor(task) {
+    const analyze = task?.pipeline?.analyze || {}
+    if (analyze.mode === 'agent' && analyze.agentId) {
+      const agent = (state.agents || []).find((item) => item.id === analyze.agentId)
+      if (agent) return { task, agent }
+    }
+    return { task, agent: null }
+  }
+
+  /**
+   * Apply one reviewed prompt patch. The client sends the exact "before" it
+   * showed the user; a mismatch means something else edited the prompt first,
+   * so the write is rejected instead of silently overwriting.
+   */
+  function applyPromptPatch(body) {
+    const kind = body?.target?.kind === 'agent' ? 'agent' : 'task'
+    const id = String(body?.target?.id || '')
+    const list = kind === 'agent' ? state.agents || [] : state.tasks || []
+    const entry = list.find((item) => item.id === id)
+    if (!entry) throw new Error('找不到要修改的提示词对象')
+
+    if (body?.undo === true) {
+      const history = Array.isArray(entry.promptHistory) ? entry.promptHistory : []
+      const last = history[0]
+      if (!last) throw new Error('没有可撤销的修改')
+      entry.prompt = String(last.before || '')
+      entry.system = String(last.beforeSystem ?? entry.system ?? '')
+      entry.promptHistory = history.slice(1)
+      entry.updatedAt = Date.now()
+      if (kind === 'agent') state.agents = list.map((item) => (item.id === entry.id ? entry : item))
+      else state.tasks = list.map((item) => (item.id === entry.id ? entry : item))
+      persist()
+      return { target: { kind, id, name: entry.name }, undone: true }
+    }
+
+    const before = body?.before || {}
+    const after = body?.after || {}
+    if (String(entry.prompt || '') !== String(before.prompt || '') || String(entry.system || '') !== String(before.system || '')) {
+      const conflict = new Error('提示词已在别处修改，请重新生成对比')
+      conflict.status = 409
+      throw conflict
+    }
+    if (String(after.prompt || '').length > 8000) throw new Error('提示词超过 8000 字上限')
+    const history = Array.isArray(entry.promptHistory) ? entry.promptHistory : []
+    entry.prompt = String(after.prompt || '')
+    entry.system = String(after.system || entry.system || '')
+    entry.promptHistory = [
+      {
+        at: Date.now(),
+        note: String(body?.note || '审计建议'),
+        score: typeof body?.score === 'number' ? body.score : null,
+        before: String(before.prompt || ''),
+        beforeSystem: String(before.system || ''),
+        after: entry.prompt,
+      },
+      ...history,
+    ].slice(0, 8)
+    entry.updatedAt = Date.now()
+    if (kind === 'agent') state.agents = list.map((item) => (item.id === entry.id ? entry : item))
+    else state.tasks = list.map((item) => (item.id === entry.id ? entry : item))
+    persist()
+    return { target: { kind, id, name: entry.name }, applied: true, historyCount: entry.promptHistory.length }
+  }
+
+  function looksLikeDecisions(text) {
+    return /(?<!\d)\d{5,6}(?!\d)/.test(String(text || '')) && /持有|加仓|减仓|回避|观望/.test(String(text || ''))
+  }
+
+  function cached(key, ttl, load) {
+    const hit = cache.get(key)
+    if (hit && Date.now() - hit.at < ttl) return hit.value
+    const value = load()
+      .then((result) => {
+        if (cache.size > 400) cache.clear()
+        cache.set(key, { at: Date.now(), value: Promise.resolve(result) })
+        return result
+      })
+      .catch((error) => {
+        if (cache.get(key)?.value === value) cache.delete(key)
+        throw error
+      })
+    cache.set(key, { at: Date.now(), value })
+    return value
+  }
+
+  function findStock(code) {
+    return state.stocks.find((stock) => stock.code === code)
+  }
+
+  function sourceStatus() {
+    return {
+      primary: state.settings.sources.primary,
+      fallback: state.settings.sources.fallback,
+      enabled: state.settings.sources.enabled,
+      labels: SOURCE_LABELS,
+      health: state.sourceHealth,
+    }
+  }
+
+  /** Settings the Client may read: the push secret never leaves the Host. */
+  const SENSITIVE_FIELDS = ['secret', 'key', 'token', 'botToken']
+
+  function maskChannel(config) {
+    const out = { ...(config || {}) }
+    const has = {}
+    for (const field of SENSITIVE_FIELDS) {
+      if (field in out) {
+        has[field] = Boolean(out[field])
+        out[field] = ''
+      }
+    }
+    return { ...out, has }
+  }
+
+  function publicSettings() {
+    const push = state.settings.push
+    const channels = {}
+    for (const id of PUSH_CHANNELS) channels[id] = maskChannel(push.channels?.[id])
+    return {
+      ...state.settings,
+      push: {
+        enabled: push.enabled === true,
+        channel: push.channel,
+        webhook: push.webhook,
+        secretSet: Boolean(push.secret),
+        secret: '',
+        maxPerDay: push.maxPerDay,
+        channels,
+        labels: CHANNEL_LABEL,
+      },
+    }
+  }
+
+  function publicPayload() {
+    const stocks = state.stocks.map((stock) => {
+      const snapshot = state.snapshots[stock.code] || {}
+      return {
+        code: stock.code,
+        name: snapshot.name || stock.name,
+        secid: stock.secid,
+        kind: stock.kind,
+        addedAt: stock.addedAt,
+        scannedAt: snapshot.scannedAt || null,
+        error: snapshot.error || null,
+        quote: snapshot.quote || null,
+        trend: snapshot.trend || null,
+        boards: snapshot.boards || [],
+        peers: snapshot.peers || [],
+        industryTrend: snapshot.industryTrend || null,
+        news: snapshot.news || null,
+        newsAt: snapshot.newsAt || null,
+        advice: snapshot.advice || null,
+        forecast: snapshot.forecast || null,
+        source: snapshot.source || null,
+      }
+    })
+    return {
+      updatedAt: Date.now(),
+      version: state.version,
+      scanning,
+      lastScanAt: state.lastScanAt,
+      lastQuoteAt: state.lastQuoteAt || null,
+      lastNewsAt: state.lastNewsAt || null,
+      lastScanError: state.lastScanError,
+      settings: publicSettings(),
+      sources: sourceStatus(),
+      vision: { available: hasVisionBridge(ctx.get('tools')) },
+      trash: state.trash,
+      pushLog: state.pushLog,
+      tasks: (state.tasks || []).map((task) => ({
+        ...task,
+        nextRunAt: taskEngine.nextRunAt(task),
+        scheduleText: taskEngine.describeTask(task),
+      })),
+      taskTypes: taskEngine.listTypes(),
+      ruleSets: state.ruleSets || [],
+      agents: (state.agents || []).map((agent) => {
+        if (!agent.promptHistory?.length) return agent
+        const { promptHistory, ...rest } = agent
+        return { ...rest, promptHistoryCount: promptHistory.length }
+      }),
+      outputTemplates: state.outputTemplates || [],
+      ruleCatalog: ruleCatalog(),
+      collectBlocks: COLLECT_BLOCKS,
+      sectionCatalog: SECTION_CATALOG,
+      promptVariables: PROMPT_VARIABLES,
+      collectDeps: { prompts: PROMPT_BLOCKS },
+      taskRuns: (state.taskRuns || []).slice(0, 20).map(({ output, ...rest }) => rest),
+      taskRunCount: (state.taskRuns || []).length,
+      taskReports: (state.taskReports || []).slice(0, 5),
+      alerts: (state.alerts || []).slice(0, 50),
+      market: state.market,
+      stocks,
+    }
+  }
+
+  function recomputeAdvice(stock) {
+    const snapshot = state.snapshots[stock.code]
+    if (!snapshot || !snapshot.quote) return
+    snapshot.advice = Market.analyze({
+      quote: snapshot.quote,
+      trend: snapshot.trend,
+      boards: snapshot.boards,
+      peers: snapshot.peers,
+      market: stock.kind === 'hk' ? state.market?.hk : state.market,
+      industryTrend: snapshot.industryTrend,
+      news: snapshot.news,
+    })
+  }
+
+  async function refreshQuotes(force = false) {
+    if (scanning || state.stocks.length === 0) return
+    if (!force && Date.now() - lastQuoteFetch < QUOTE_TTL) return
+    lastQuoteFetch = Date.now()
+    try {
+      const result = await sources.quotes(state.stocks)
+      let touched = false
+      for (const stock of state.stocks) {
+        const raw = result.quotes.get(stock.code)
+        const snapshot = state.snapshots[stock.code]
+        if (!raw || !snapshot) continue
+        snapshot.quote = normalizeQuote(raw, stock.kind)
+        if (raw.name) snapshot.name = raw.name
+        snapshot.source = raw.source || snapshot.source
+        recomputeAdvice(stock)
+        touched = true
+      }
+      if (touched) {
+        state.lastQuoteAt = Date.now()
+        persist()
+      }
+    } catch {
+      // Live refresh is best effort; the last scan still serves the panel.
+    }
+  }
+
+  /**
+   * Manual news refresh: bypasses the fetch cache so the button always talks to
+   * the provider. `codes` narrows it to one stock (detail view), otherwise the
+   * whole watchlist is refreshed.
+   */
+  async function refreshNews(codes = null) {
+    const list = state.stocks.slice()
+    if (list.length === 0) return { ok: true, updated: 0, errors: [], targeted: 0 }
+    const wanted = Array.isArray(codes) && codes.length ? new Set(codes) : null
+    const targets = wanted ? list.filter((stock) => wanted.has(stock.code)) : list
+    if (targets.length === 0) return { ok: true, updated: 0, errors: [], targeted: 0 }
+    const errors = []
+    let updated = 0
+    await mapLimit(targets, 3, async (stock) => {
+      const snapshot = state.snapshots[stock.code] || {}
+      const name = snapshot.quote?.name || snapshot.name || stock.name
+      try {
+        const result = await sources.news(name, 6)
+        if (result?.news) {
+          const next = { ...snapshot, news: result.news, newsAt: Date.now() }
+          state.snapshots[stock.code] = next
+          updated += 1
+        } else {
+          errors.push(`${stock.code} 资讯源未返回数据`)
+        }
+      } catch (error) {
+        errors.push(`${stock.code} ${error instanceof Error ? error.message : String(error)}`)
+      }
+    })
+    if (updated) {
+      state.lastNewsAt = Date.now()
+      persist()
+    }
+    return { ok: true, updated, targeted: targets.length, errors }
+  }
+
+  /** Auto quote refresh window: A-share and HK sessions on weekdays. */
+  function inQuoteWindow(now = new Date()) {
+    const day = now.getDay()
+    if (day === 0 || day === 6) return false
+    const minutes = now.getHours() * 60 + now.getMinutes()
+    return (minutes >= 555 && minutes <= 695) || (minutes >= 775 && minutes <= 975)
+  }
+
+  async function scanAll(reason = 'manual', options = {}) {
+    if (scanning) return { ok: false, error: '扫描正在进行中' }
+    if (options.force === true) cache.clear()
+    scanning = true
+    state.lastScanError = null
+    const errors = []
+    try {
+      const market = await loadMarket(sources).catch((error) => {
+        errors.push(`大盘数据：${error.message}`)
+        return state.market
+      })
+      if (market) state.market = market
+
+      const list = state.stocks.slice()
+      if (list.length === 0) {
+        state.lastScanAt = Date.now()
+        persist()
+        return { ok: true, scannedAt: state.lastScanAt, count: 0, errors }
+      }
+
+      const quoteResult = await sources.quotes(list)
+      if (quoteResult.missing.length) {
+        // Only surface provider errors when the fallback could not fill the gap;
+        // a successful failover is not a scan failure.
+        errors.push(...quoteResult.errors)
+        errors.push(`未获取行情：${quoteResult.missing.join('、')}`)
+      }
+
+      await mapLimit(list, 3, async (stock) => {
+        const raw = quoteResult.quotes.get(stock.code) || state.snapshots[stock.code]?.quote || null
+        const quote = normalizeQuote(raw, stock.kind)
+        const klineResult = await cached(`kline:${stock.secid}`, KLINE_TTL, () => sources.kline(stock, 70)).catch(
+          () => ({ bars: [], source: null }),
+        )
+        const trend = Market.computeTrend(klineResult.bars)
+
+        const boardResult = await cached(`boards:${stock.secid}`, BOARD_TTL, () => sources.boards(stock)).catch(
+          () => ({ boards: [], source: null }),
+        )
+        const boards = Array.isArray(boardResult.boards) ? boardResult.boards : []
+        const industry = boards.find((board) => board.kind === 'industry') || boards[0] || null
+
+        const newsKey = `news:${stock.code}`
+        const newsCached = cache.get(newsKey)
+        const newsCachedAt = newsCached && Date.now() - newsCached.at < NEWS_TTL ? newsCached.at : null
+
+        const [industryBars, peerResult, newsResult] = await Promise.all([
+          industry
+            ? cached(`bkline:${industry.code}`, BOARD_TTL, () => sources.klineSecid(`90.${industry.code}`, 8)).catch(
+                () => ({ bars: [], source: null }),
+              )
+            : Promise.resolve({ bars: [], source: null }),
+          industry && stock.kind !== 'hk'
+            ? cached(`peers:${industry.code}`, BOARD_TTL, () => sources.peers(industry.code, 16)).catch(() => ({
+                peers: [],
+                source: null,
+              }))
+            : Promise.resolve({ peers: [], source: null }),
+          state.settings.newsEnabled && quote
+            ? cached(`news:${stock.code}`, NEWS_TTL, () => sources.news(quote.name || stock.name, 6)).catch(() => ({
+                news: null,
+                source: null,
+              }))
+            : Promise.resolve({ news: null, source: null }),
+        ])
+
+        const peers = (peerResult.peers || []).filter((peer) => peer.code !== stock.code).slice(0, 6)
+        const industryTrend = Market.summarizeIndustry(industryBars.bars)
+        const previous = state.snapshots[stock.code] || {}
+        const name = quote?.name || previous.name || stock.name
+
+        const snapshot = {
+          code: stock.code,
+          name,
+          secid: stock.secid,
+          kind: stock.kind,
+          scannedAt: Date.now(),
+          error: quote ? null : '未获取到行情',
+          quote,
+          trend,
+          boards,
+          peers,
+          industryTrend,
+          news: newsResult.news || previous.news || null,
+          newsAt: newsResult.news ? newsCachedAt || Date.now() : previous.newsAt || null,
+          source: quote?.source || klineResult.source || null,
+        }
+        snapshot.advice = Market.analyze({
+          quote,
+          trend,
+          boards,
+          peers,
+          market: stock.kind === 'hk' ? state.market?.hk : state.market,
+          industryTrend,
+          news: snapshot.news,
+        })
+        snapshot.forecast = computeForecast({
+          bars: klineResult.bars,
+          quote,
+          trend,
+          boards,
+          news: snapshot.news,
+          market: stock.kind === 'hk' ? state.market?.hk : state.market,
+          advice: snapshot.advice,
+        })
+
+        const action = snapshot.advice?.action || null
+        if (quote && action && previous.lastAction !== action) {
+          taskEngine.pushHistory({
+            at: Date.now(),
+            date: localDate(),
+            code: stock.code,
+            secid: stock.secid,
+            name,
+            kind: stock.kind,
+            action,
+            score: snapshot.advice.score,
+            price: quote.price,
+            bench: benchmarkFor(stock.kind),
+          })
+        }
+        snapshot.lastAction = action
+        state.snapshots[stock.code] = snapshot
+      })
+
+      state.lastScanAt = Date.now()
+      state.lastScanError = errors.length ? errors.join('；') : null
+      persist()
+      return { ok: true, scannedAt: state.lastScanAt, count: list.length, errors, reason }
+    } catch (error) {
+      state.lastScanError = error instanceof Error ? error.message : String(error)
+      persist()
+      return { ok: false, error: state.lastScanError }
+    } finally {
+      scanning = false
+    }
+  }
+
+  async function addStock(query) {
+    const text = String(query || '').trim()
+    if (!text) throw new Error('请输入股票代码或名称')
+    const resolved = await resolveStock(text)
+    if (findStock(resolved.code)) {
+      throw new Error(`${resolved.name}（${resolved.code}）已在自选列表中`)
+    }
+    if (state.stocks.length >= MAX_STOCKS) throw new Error(`自选股最多 ${MAX_STOCKS} 只`)
+    const stock = {
+      code: resolved.code,
+      name: resolved.name,
+      secid: resolved.secid,
+      market: resolved.market,
+      kind: resolved.kind,
+      addedAt: Date.now(),
+    }
+    state.stocks.push(stock)
+    persist()
+    scanAll('add')
+    return { stock, scanning: true }
+  }
+
+  function removeStock(code) {
+    const target = String(code || '').trim()
+    const index = state.stocks.findIndex((stock) => stock.code === target)
+    if (index < 0) throw new Error('该股票不在自选列表中')
+    const [stock] = state.stocks.splice(index, 1)
+    const snapshot = state.snapshots[target]
+    delete state.snapshots[target]
+    state.trash = [
+      {
+        code: stock.code,
+        name: snapshot?.name || stock.name,
+        secid: stock.secid,
+        market: stock.market,
+        kind: stock.kind,
+        deletedAt: Date.now(),
+      },
+      ...state.trash.filter((item) => item.code !== target),
+    ].slice(0, 100)
+    persist()
+    return { code: target }
+  }
+
+  function restoreStocks(codes) {
+    const wanted = Array.isArray(codes) && codes.length > 0 ? new Set(codes.map(String)) : null
+    const restored = []
+    let warning = null
+    for (const item of [...state.trash]) {
+      if (wanted && !wanted.has(item.code)) continue
+      if (findStock(item.code)) {
+        state.trash = state.trash.filter((entry) => entry.code !== item.code)
+        continue
+      }
+      if (state.stocks.length >= MAX_STOCKS) {
+        warning = `已达到自选上限 ${MAX_STOCKS} 只`
+        break
+      }
+      state.stocks.push({
+        code: item.code,
+        name: item.name,
+        secid: item.secid,
+        market: item.market,
+        kind: item.kind,
+        addedAt: Date.now(),
+      })
+      state.trash = state.trash.filter((entry) => entry.code !== item.code)
+      restored.push(item.code)
+    }
+    persist()
+    if (restored.length > 0) scanAll('restore')
+    return { restored, warning }
+  }
+
+  function clearTrash() {
+    const cleared = state.trash.length
+    state.trash = []
+    persist()
+    return { cleared }
+  }
+
+  function updateSettings(patch) {
+    if (!patch || typeof patch !== 'object') throw new Error('设置格式无效')
+    if (typeof patch.cron === 'string') {
+      const expression = patch.cron.trim()
+      if (!parseCron(expression)) throw new Error('cron 表达式无效，请使用五段格式，例如 */10 9-11,13-14 * * 1-5')
+      state.settings.cron = expression
+    }
+    if (typeof patch.autoScan === 'boolean') state.settings.autoScan = patch.autoScan
+    if (typeof patch.newsEnabled === 'boolean') state.settings.newsEnabled = patch.newsEnabled
+    persist()
+    return { settings: publicSettings() }
+  }
+
+  function updateAnomaly(patch) {
+    if (!patch || typeof patch !== 'object') throw new Error('异动设置无效')
+    const cfg = state.settings.anomaly
+    if (typeof patch.enabled === 'boolean') cfg.enabled = patch.enabled
+    if (typeof patch.push === 'boolean') cfg.push = patch.push
+    if (typeof patch.includeMarket === 'boolean') cfg.includeMarket = patch.includeMarket
+    const clamp = (value, min, max) =>
+      Number.isFinite(value) ? Math.min(max, Math.max(min, value)) : null
+    for (const [key, min, max] of [
+      ['jumpPct', 0.3, 10],
+      ['volumeRatio', 1, 20],
+      ['cooldownMin', 1, 240],
+      ['intervalSec', 30, 600],
+    ]) {
+      const value = clamp(patch[key], min, max)
+      if (value !== null) cfg[key] = value
+    }
+    persist()
+    return { anomaly: cfg }
+  }
+
+  function updatePush(patch) {
+    if (!patch || typeof patch !== 'object') throw new Error('推送设置无效')
+    const push = state.settings.push
+    push.channels = push.channels && typeof push.channels === 'object' ? push.channels : {}
+    if (typeof patch.enabled === 'boolean') push.enabled = patch.enabled
+    if (PUSH_CHANNELS.includes(patch.channel)) push.channel = patch.channel
+    if (typeof patch.webhook === 'string') push.webhook = patch.webhook.trim()
+    if (patch.secret === null) push.secret = ''
+    else if (typeof patch.secret === 'string' && patch.secret.trim() !== '') push.secret = patch.secret.trim()
+    if (Number.isFinite(patch.maxPerDay)) push.maxPerDay = Math.max(1, Math.min(200, patch.maxPerDay))
+    if (patch.channels && typeof patch.channels === 'object') {
+      for (const [id, incoming] of Object.entries(patch.channels)) {
+        if (!PUSH_CHANNELS.includes(id) || !incoming || typeof incoming !== 'object') continue
+        const target = { ...(push.channels[id] || {}) }
+        let changed = false
+        for (const [field, value] of Object.entries(incoming)) {
+          if (value === null) {
+            if (target[field]) changed = true
+            target[field] = ''
+          } else if (typeof value === 'string' && value.trim() !== '') {
+            const next = value.trim()
+            if (target[field] !== next) changed = true
+            target[field] = next
+          }
+        }
+        // Any configuration change invalidates the previous test result.
+        if (changed) {
+          target.verified = false
+          target.testedAt = 0
+          target.testError = ''
+        }
+        push.channels[id] = target
+      }
+    }
+    persist()
+    return { push: publicSettings().push }
+  }
+
+  function logPush(entry) {
+    state.pushLog = [entry, ...state.pushLog].slice(0, 30)
+    persist()
+  }
+
+  async function deliver(message) {
+    const started = Date.now()
+    const requested = PUSH_CHANNELS.includes(message?.channel) ? message.channel : ''
+    const channel = requested || state.settings.push.channel
+    if (state.settings.push.enabled) {
+      const config = state.settings.push.channels?.[channel]
+      if (!config || config.verified !== true) {
+        const reason = `通道「${CHANNEL_LABEL[channel] || channel}」未通过测试，请先在设置里测试通过`
+        logPush({ at: Date.now(), ok: false, channel, title: message?.title, error: reason })
+        return { ok: false, error: reason }
+      }
+    }
+    try {
+      const result = await sendPush(state.settings.push, message, channel)
+      logPush({
+        at: Date.now(),
+        ok: true,
+        channel: result.channel,
+        title: message.title,
+        ms: Date.now() - started,
+      })
+      return { ok: true, ...result, ms: Date.now() - started }
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      logPush({ at: Date.now(), ok: false, channel, title: message.title, error: reason })
+      return { ok: false, error: reason }
+    }
+  }
+
+  async function testPush(channel = '') {
+    const target = PUSH_CHANNELS.includes(channel) ? channel : state.settings.push.channel
+    const started = Date.now()
+    const message = {
+      title: '个股雷达 · 测试推送',
+      text: `**个股雷达测试消息**\n\n- 时间：${new Date().toLocaleString()}\n- 自选：${state.stocks.length} 只\n- 通道：${CHANNEL_LABEL[target] || target}`,
+    }
+    let result
+    try {
+      const sent = await sendPush(state.settings.push, message, target)
+      result = { ok: true, ...sent, ms: Date.now() - started }
+      logPush({ at: Date.now(), ok: true, channel: sent.channel, title: message.title, ms: result.ms })
+    } catch (error) {
+      const reason = error instanceof Error ? error.message : String(error)
+      result = { ok: false, error: reason, ms: Date.now() - started }
+      logPush({ at: Date.now(), ok: false, channel: target, title: message.title, error: reason })
+    }
+    const push = state.settings.push
+    push.channels = push.channels && typeof push.channels === 'object' ? push.channels : {}
+    const config = { ...(push.channels[target] || {}) }
+    config.verified = result.ok === true
+    config.testedAt = Date.now()
+    config.testError = result.ok ? '' : String(result.error || '测试失败').slice(0, 200)
+    push.channels[target] = config
+    persist()
+    return { ...result, verified: config.verified, testedAt: config.testedAt, testError: config.testError }
+  }
+
+  function updateSources(patch) {
+    if (!patch || typeof patch !== 'object') throw new Error('数据源设置无效')
+    const enabled = { ...state.settings.sources.enabled }
+    if (patch.enabled && typeof patch.enabled === 'object') {
+      for (const name of ['eastmoney', 'tencent']) {
+        if (typeof patch.enabled[name] === 'boolean') enabled[name] = patch.enabled[name]
+      }
+    }
+    let primary = state.settings.sources.primary
+    if (patch.primary === 'eastmoney' || patch.primary === 'tencent') primary = patch.primary
+    if (!enabled[primary]) {
+      const alternative = primary === 'eastmoney' ? 'tencent' : 'eastmoney'
+      if (!enabled[alternative]) throw new Error('至少需要启用一个数据源')
+      primary = alternative
+    }
+    state.settings.sources = { ...state.settings.sources, primary, enabled }
+    cache.clear()
+    persist()
+    return { sources: sourceStatus() }
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* Import / export                                                   */
+  /* ---------------------------------------------------------------- */
+
+  function storePreview(preview, source) {
+    const token =
+      globalThis.crypto?.randomUUID?.() || `imp-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`
+    pendingImports.set(token, { ...preview, source, at: Date.now() })
+    for (const [key, value] of pendingImports) {
+      if (Date.now() - value.at > 10 * 60_000) pendingImports.delete(key)
+    }
+    return token
+  }
+
+  async function buildPreview(body) {
+    const existing = new Set(state.stocks.map((stock) => stock.code))
+
+    if (body?.image) {
+      const saved = await saveImage(body.image, body.imageName)
+      const { text } = await readImageText(ctx.get('tools'), saved.file)
+      const codes = extractCodes(text)
+      const entries = codes.length > 0 ? codes : extractNames(text.split(/\r?\n/))
+      if (entries.length === 0) throw new Error('截图里没有识别到股票代码或名称')
+      const preview = await previewEntries(entries, existing, { strict: codes.length === 0 })
+      return {
+        ...preview,
+        source: 'image',
+        image: { path: saved.file, bytes: saved.bytes },
+        ocr: text.slice(0, 6000),
+      }
+    }
+
+    if (body?.json !== undefined) {
+      let parsed
+      try {
+        parsed = typeof body.json === 'string' ? JSON.parse(body.json) : body.json
+      } catch {
+        throw new Error('JSON 解析失败，请检查文件内容')
+      }
+      const entries = normalizeJson(parsed)
+      if (entries.length === 0) throw new Error('JSON 里没有可识别的自选股')
+      return { ...(await previewEntries(entries, existing)), source: 'json' }
+    }
+
+    const entries = splitTokens(body?.text)
+    if (entries.length === 0) throw new Error('请输入股票代码或名称')
+    return { ...(await previewEntries(entries, existing)), source: 'text' }
+  }
+
+  function applyPreview(token, codes) {
+    const entry = pendingImports.get(token)
+    if (!entry) throw new Error('预览已过期，请重新解析')
+    const wanted =
+      Array.isArray(codes) && codes.length > 0
+        ? new Set(codes)
+        : new Set(entry.items.filter((item) => item.status === 'new').map((item) => item.code))
+    const added = []
+    let full = false
+    for (const item of entry.items) {
+      if (item.status !== 'new' || !wanted.has(item.code)) continue
+      if (findStock(item.code)) continue
+      if (state.stocks.length >= MAX_STOCKS) {
+        full = true
+        break
+      }
+      state.stocks.push({
+        code: item.code,
+        name: item.name,
+        secid: item.secid,
+        market: Number(String(item.secid).split('.')[0]),
+        kind: item.kind,
+        addedAt: Date.now(),
+      })
+      added.push(item.code)
+    }
+    pendingImports.delete(token)
+    persist()
+    if (added.length > 0) scanAll('import')
+    return {
+      added,
+      skipped: entry.items.filter((item) => item.status !== 'new').length,
+      warning: full ? `已达到自选上限 ${MAX_STOCKS} 只` : null,
+    }
+  }
+
+  function exportWatchlist() {
+    const watchlist = {}
+    for (const stock of state.stocks) watchlist[stock.code] = stock.name
+    return { version: 1, exportedAt: new Date().toISOString(), watchlist }
+  }
+
+  function findTask(id) {
+    return (state.tasks || []).find((task) => task.id === id)
+  }
+
+  function saveTask(raw) {
+    if (!raw || typeof raw !== 'object') throw new Error('任务配置无效')
+    const type = taskEngine.listTypes().find((entry) => entry.id === raw.type)
+    if (!type) throw new Error('未知任务类型')
+    const schedule = buildSchedule(raw.schedule, raw.cron)
+    const task = taskEngine.normalizeTask({ ...raw, cron: schedule.cron, schedule })
+    if (task.type === 'flow') {
+      const pipeline = task.pipeline
+      if (pipeline.analyze.mode !== 'agent' && pipeline.analyze.ruleSetId) {
+        if (!(state.ruleSets || []).some((item) => item.id === pipeline.analyze.ruleSetId)) throw new Error('规则集不存在')
+      }
+      if (pipeline.analyze.mode !== 'rule' && pipeline.analyze.agentId) {
+        if (!(state.agents || []).some((item) => item.id === pipeline.analyze.agentId)) throw new Error('智能体不存在')
+      }
+      if (pipeline.output.templateId && !(state.outputTemplates || []).some((item) => item.id === pipeline.output.templateId)) {
+        throw new Error('输出模板不存在')
+      }
+      for (const [key, id] of Object.entries(pipeline.output.templates || {})) {
+        if (id && !(state.outputTemplates || []).some((item) => item.id === id)) throw new Error(`输出模板不存在（${key}）`)
+      }
+    }
+    if (task.notifyChannel) {
+      const config = state.settings.push?.channels?.[task.notifyChannel]
+      if (!config || config.verified !== true) {
+        throw new Error(`通道「${CHANNEL_LABEL[task.notifyChannel] || task.notifyChannel}」未通过测试，请先在设置里测试通过`)
+      }
+    }
+    const index = (state.tasks || []).findIndex((entry) => entry.id === task.id)
+    if (index >= 0) state.tasks[index] = task
+    else {
+      if ((state.tasks || []).length >= 30) throw new Error('任务最多 30 个')
+      state.tasks.push(task)
+    }
+    persist()
+    return task
+  }
+
+  function deleteTask(id) {
+    const index = (state.tasks || []).findIndex((task) => task.id === id)
+    if (index < 0) throw new Error('任务不存在')
+    state.tasks.splice(index, 1)
+    persist()
+    return { id }
+  }
+
+  function toggleTask(id, enabled) {
+    const task = findTask(id)
+    if (!task) throw new Error('任务不存在')
+    task.enabled = enabled !== false
+    persist()
+    return { id, enabled: task.enabled }
+  }
+
+
+  /* ------------------------------ orchestration entities ------------------------------ */
+
+  const ENTITY_KINDS = {
+    rules: { key: 'ruleSets', normalize: normalizeRuleSet, label: '规则集' },
+    agents: { key: 'agents', normalize: normalizeAgent, label: '智能体' },
+    output: { key: 'outputTemplates', normalize: normalizeOutputTemplate, label: '输出模板' },
+  }
+
+  function saveEntity(kind, raw) {
+    const spec = ENTITY_KINDS[kind]
+    if (!spec) throw new Error('未知对象类型')
+    const existing = (state[spec.key] || []).find((item) => item.id === raw?.id)
+    const entity = spec.normalize({
+      ...raw,
+      builtin: false,
+      updatedAt: Date.now(),
+      promptHistory: raw?.promptHistory ?? existing?.promptHistory,
+    })
+    if (!entity.name) throw new Error('名称不能为空')
+    const list = (state[spec.key] || []).filter((item) => item.id !== entity.id)
+    list.push(entity)
+    state[spec.key] = list
+    persist()
+    return entity
+  }
+
+  function deleteEntity(kind, id) {
+    const spec = ENTITY_KINDS[kind]
+    if (!spec) throw new Error('未知对象类型')
+    const item = (state[spec.key] || []).find((entry) => entry.id === id)
+    if (!item) throw new Error(`${spec.label}不存在`)
+    if (item.builtin) throw new Error(`内置${spec.label}不可删除，可另存副本后修改`)
+    const used = (state.tasks || []).find((task) => {
+      const pipeline = task.pipeline || {}
+      return pipeline.analyze?.ruleSetId === id || pipeline.analyze?.agentId === id || pipeline.output?.templateId === id
+    })
+    if (used) throw new Error(`${spec.label}正被任务「${used.name}」使用，先改任务再删除`)
+    state[spec.key] = (state[spec.key] || []).filter((entry) => entry.id !== id)
+    persist()
+    return { id }
+  }
+
+  function parseDraftJson(text) {
+    const cleaned = String(text || '').replace(/```json/gi, '```').replace(/```/g, '')
+    const start = cleaned.indexOf('{')
+    const end = cleaned.lastIndexOf('}')
+    if (start < 0 || end <= start) throw new Error('模型没有返回 JSON 草稿')
+    return JSON.parse(cleaned.slice(start, end + 1))
+  }
+
+  function contextForPrompt() {
+    const stockLines = (state.stocks || []).map((stock) => {
+      const snapshot = state.snapshots[stock.code] || {}
+      const quote = snapshot.quote || {}
+      const pct = typeof quote.changePct === 'number' ? `${quote.changePct > 0 ? '+' : ''}${quote.changePct.toFixed(2)}%` : '-'
+      return `${stock.name || stock.code} ${stock.code} 现价${quote.price ?? '-'} ${pct} 建议${snapshot.advice?.action || '-'}`
+    })
+    const indices = (state.market?.indices || [])
+      .map((index) => `${index.name || index.secid || ''} ${typeof index.changePct === 'number' ? index.changePct.toFixed(2) : '?'}%`)
+      .join(' / ')
+    return {
+      date: new Date().toLocaleDateString('zh-CN'),
+      time: new Date().toTimeString().slice(0, 5),
+      stocks: stockLines.join('\n') || '（自选为空）',
+      indices: indices || '（暂无指数数据）',
+      breadth: state.market?.breadth ? `上涨 ${state.market.breadth.up} / 下跌 ${state.market.breadth.down}` : '（暂无）',
+      market: state.market ? `趋势 ${state.market.regime || '-'}、评分 ${state.market.score ?? '-'}` : '（暂无）',
+      triggers: '（测试环境无触发）',
+      signals: '（测试环境无信号）',
+      memory: '',
+    }
+  }
+
+  function fillPrompt(text, data) {
+    return String(text || '').replace(/\{\{(\w+)\}\}/g, (match, key) => (key in data ? String(data[key]) : match))
+  }
+
+  async function generateDraft(kind, prompt) {
+    if (!prompt || !String(prompt).trim()) throw new Error('请先描述需求')
+    const catalog = ruleCatalog()
+      .map((item) => `- ${item.id}（${item.name}）：参数 ${(item.params || []).map((p) => `${p.key}:${p.type}`).join('、') || '无'}`)
+      .join('\n')
+    const sections = SECTION_CATALOG.map((item) => `- ${item.id}（${item.name}）`).join('\n')
+    const specs = {
+      rules: `请生成一个规则集，输出 JSON：{"name":"名称","description":"一句话说明","rules":[{"kind":"规则ID","label":"显示名","params":{...},"enabled":true}]}。\n可用规则ID：\n${catalog}\n规则按数组顺序执行。至少 3 条规则，参数取合理默认值。`,
+      agent: `请生成一个智能体，输出 JSON：{"name":"名称","description":"一句话说明","system":"系统提示词","prompt":"用户提示词，可用占位符 {{date}} {{time}} {{stocks}} {{indices}} {{breadth}} {{market}} {{triggers}} {{signals}} {{memory}}","temperature":0.4,"maxTokens":1600}。\n要求：只分析不取数，先结论后依据，动作只能从 加仓/持有/观望/减仓/回避 中选。`,
+      output: `请生成一个输出模板，输出 JSON：{"name":"名称","description":"一句话说明","format":"markdown|html|text","sections":["节ID"],"style":"风格说明"}。\n可用节ID：\n${sections}\n至少 3 节，按展示顺序排列。`,
+    }
+    if (!specs[kind]) throw new Error('未知生成类型')
+    const fallback = llm.defaultSelection()
+    if (!fallback || !fallback.provider || !fallback.model) {
+      throw new Error('当前没有可用的大模型，请先在 DSH 里登录或选择默认模型')
+    }
+    const text = await llm.complete({
+      provider: fallback.provider,
+      model: fallback.model,
+      system: '你是编排配置生成器，只输出 JSON，不要解释，不要 Markdown 代码块以外的文字。',
+      prompt: `${specs[kind]}\n\n用户需求：${prompt}`,
+      maxTokens: 1800,
+      temperature: 0.5,
+    })
+    const raw = parseDraftJson(text)
+    if (kind === 'rules') return { draft: normalizeRuleSet({ ...raw, id: '', builtin: false }) }
+    if (kind === 'agent') return { draft: normalizeAgent({ ...raw, id: '', builtin: false }) }
+    return { draft: normalizeOutputTemplate({ ...raw, id: '', builtin: false }) }
+  }
+
+  async function testRuleSet(id) {
+    const ruleSet = (state.ruleSets || []).find((item) => item.id === id)
+    if (!ruleSet) throw new Error('规则集不存在')
+    const { empty, ctx: context, reason } = await collect({
+      state,
+      sources,
+      scanAll,
+      refreshMarket,
+      blocks: ['quotes', 'indices', 'breadth', 'market', 'technical'],
+      manual: true,
+      needBars: true,
+      taskId: 'preview-rules',
+    })
+    if (empty) return { empty, reason, triggers: [], signals: [], hints: [] }
+    const result = evaluateRuleSet(ruleSet, context)
+    return {
+      at: Date.now(),
+      stocks: context.rows.length,
+      triggers: result.triggers,
+      signals: result.signals,
+      hints: result.hints,
+      notes: result.notes,
+      matched: result.matched,
+      summary: blockSummary(context),
+    }
+  }
+
+  async function testAgent(id) {
+    const agent = (state.agents || []).find((item) => item.id === id)
+    if (!agent) throw new Error('智能体不存在')
+    const data = contextForPrompt()
+    const fallback = llm.defaultSelection()
+    const text = await llm.complete({
+      provider: agent.provider || fallback?.provider,
+      model: agent.model || fallback?.model,
+      system: fillPrompt(agent.system, data),
+      prompt: fillPrompt(agent.prompt, data),
+      maxTokens: Math.min(600, agent.maxTokens || 600),
+      temperature: agent.temperature,
+    })
+    return { at: Date.now(), text, provider: agent.provider || fallback?.provider || '', model: agent.model || fallback?.model || '' }
+  }
+
+  // Public extension point: another plugin can add a task type with
+
+  // ctx.stockTasks.registerType({ id, label, params, run }).
+  if (typeof ctx.provide === 'function') {
+    const disposer = ctx.provide('stockTasks', {
+      registerType: (type) => taskEngine.registerType(type),
+      listTypes: () => taskEngine.listTypes(),
+      runTask: (id) => {
+        const task = findTask(id)
+        return task ? taskEngine.runTask(task, { manual: true }) : Promise.resolve({ ok: false, error: '任务不存在' })
+      },
+    })
+    if (typeof disposer === 'function') ctx.effect(() => disposer, 'stock-watch: task service')
+  }
+
+  /* ---------------------------------------------------------------- */
+  /* HTTP surface                                                      */
+  /* ---------------------------------------------------------------- */
+
+  async function handleAPI(request, response) {
+    if (!isLoopback(request) || request.headers['x-stock-watch'] !== '1') {
+      sendJSON(response, 403, { ok: false, error: '仅允许本机页面访问' })
+      return
+    }
+    const url = new URL(request.url || '/', 'http://127.0.0.1')
+    if (!url.pathname.startsWith(API_PREFIX)) {
+      sendJSON(response, 404, { ok: false, error: '未知接口' })
+      return
+    }
+    const route = url.pathname.slice(API_PREFIX.length) || '/'
+
+    try {
+      if (route === '/health' && request.method === 'GET') {
+        sendJSON(response, 200, {
+          ok: true,
+          data: {
+            plugin: 'stock-watch',
+            stateVersion: state.version,
+            stocks: state.stocks.length,
+            tasks: (state.tasks || []).length,
+            alerts: (state.alerts || []).length,
+            history: (state.history || []).length,
+            lastScanAt: state.lastScanAt,
+            lastScanError: state.lastScanError,
+            sources: {
+              primary: state.settings.sources.primary,
+              enabled: state.settings.sources.enabled,
+              health: state.sourceHealth,
+            },
+            vision: { available: hasVisionBridge(ctx.get('tools')) },
+            dataDir: dataDir(),
+            uptimeSec: Math.round(process.uptime()),
+          },
+        })
+        return
+      }
+      if (route === '/state' && request.method === 'GET') {
+        await refreshQuotes()
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/search' && request.method === 'GET') {
+        const query = url.searchParams.get('q') || ''
+        const items = await searchStocks(query)
+        sendJSON(response, 200, { ok: true, data: items })
+        return
+      }
+      if (route === '/scan' && request.method === 'POST') {
+        const body = await readBody(request).catch(() => null)
+        const result = await scanAll('manual', { force: body?.force === true })
+        if (!result.ok) {
+          sendJSON(response, 409, { ok: false, error: result.error })
+          return
+        }
+        sendJSON(response, 200, {
+          ok: true,
+          data: {
+            ...publicPayload(),
+            scan: { count: result.count, errors: result.errors, forced: body?.force === true },
+          },
+        })
+        return
+      }
+      if (route === '/refresh' && request.method === 'POST') {
+        await refreshQuotes(true)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/quotes/refresh' && request.method === 'POST') {
+        await refreshQuotes(true)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/news/refresh' && request.method === 'POST') {
+        const body = await readBody(request).catch(() => null)
+        const code = typeof body?.code === 'string' && body.code ? body.code : null
+        const result = await refreshNews(code ? [code] : null)
+        sendJSON(response, 200, { ok: true, data: { news: result, ...publicPayload() } })
+        return
+      }
+      if (route === '/add' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = await addStock(body?.query)
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), added: result.stock } })
+        return
+      }
+      if (route === '/remove' && request.method === 'POST') {
+        const body = await readBody(request)
+        removeStock(body?.code)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/settings' && request.method === 'POST') {
+        const body = await readBody(request)
+        updateSettings(body)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/push' && request.method === 'POST') {
+        const body = await readBody(request)
+        updatePush(body)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/push/test' && request.method === 'POST') {
+        const body = await readBody(request).catch(() => null)
+        const result = await testPush(body?.channel)
+        sendJSON(response, 200, { ok: true, data: { result, ...publicPayload() } })
+        return
+      }
+      if (route === '/review' && request.method === 'GET') {
+        const days = Number(url.searchParams.get('days') || 7)
+        const data = await reviewHistory(days)
+        sendJSON(response, 200, { ok: true, data })
+        return
+      }
+      if (route === '/chart' && request.method === 'GET') {
+        const code = String(url.searchParams.get('code') || '').trim()
+        const limit = Math.min(480, Math.max(20, Number(url.searchParams.get('limit') || 240)))
+        const stock = state.stocks.find((item) => item.code === code)
+        if (!stock) {
+          sendJSON(response, 404, { ok: false, error: '未找到该自选股' })
+          return
+        }
+        const result = await cached(`intraday:${stock.secid}`, 60_000, () => sources.intraday(stock, limit)).catch(
+          () => ({ bars: [], source: null }),
+        )
+        const snapshot = state.snapshots[stock.code] || {}
+        sendJSON(response, 200, {
+          ok: true,
+          data: {
+            code: stock.code,
+            name: snapshot.name || stock.name,
+            secid: stock.secid,
+            source: result.source,
+            prevClose: snapshot.quote?.prevClose ?? null,
+            price: snapshot.quote?.price ?? null,
+            bars: result.bars || [],
+            chartAt: Date.now(),
+          },
+        })
+        return
+      }
+      if (route === '/report/run' && request.method === 'GET') {
+        const runId = url.searchParams.get('runId') || ''
+        const analysis = await reportForRun(runId, url.searchParams.get('force') === '1')
+        sendJSON(response, 200, { ok: true, data: { analysis } })
+        return
+      }
+      if (route === '/report/proposal' && request.method === 'GET') {
+        const runId = url.searchParams.get('runId') || ''
+        const run = (state.taskRuns || []).find((item) => item.id === runId)
+        if (!run) throw new Error('运行记录不存在')
+        const task = (state.tasks || []).find((item) => item.id === run.taskId) || null
+        const { agent } = auditTargetFor(task)
+        const analysis = await reportForRun(runId, url.searchParams.get('force') === '1')
+        const proposal = buildProposal({ run, task, agent, analysis })
+        sendJSON(response, 200, { ok: true, data: { proposal } })
+        return
+      }
+      if (route === '/report/apply-prompt' && request.method === 'POST') {
+        const body = await readBody(request)
+        const applied = applyPromptPatch(body || {})
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), applied } })
+        return
+      }
+      if (route === '/report/stats' && request.method === 'GET') {
+        const data = await reportStats({
+          days: url.searchParams.get('days'),
+          taskId: url.searchParams.get('taskId') || '',
+          limit: url.searchParams.get('limit'),
+          force: url.searchParams.get('force') === '1',
+        })
+        sendJSON(response, 200, { ok: true, data })
+        return
+      }
+      if (route === '/anomaly' && request.method === 'GET') {
+        sendJSON(response, 200, {
+          ok: true,
+          data: { settings: state.settings.anomaly, alerts: (state.alerts || []).slice(0, 50) },
+        })
+        return
+      }
+      if (route === '/anomaly/settings' && request.method === 'POST') {
+        const body = await readBody(request)
+        updateAnomaly(body)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/anomaly/check' && request.method === 'POST') {
+        const result = await anomalyMonitor.check({ manual: true })
+        sendJSON(response, 200, { ok: true, data: { result, ...publicPayload() } })
+        return
+      }
+      if (route === '/anomaly/clear' && request.method === 'POST') {
+        state.alerts = []
+        state.anomalyCooldowns = {}
+        persist()
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/tasks' && request.method === 'GET') {
+        sendJSON(response, 200, {
+          ok: true,
+          data: {
+            tasks: (state.tasks || []).map((task) => ({
+              ...task,
+              nextRunAt: taskEngine.nextRunAt(task),
+              scheduleText: taskEngine.describeTask(task),
+            })),
+            types: taskEngine.listTypes(),
+            runs: (state.taskRuns || []).slice(0, 20),
+            reports: (state.taskReports || []).slice(0, 5),
+          },
+        })
+        return
+      }
+      if (route === '/tasks/save' && request.method === 'POST') {
+        const body = await readBody(request)
+        const task = saveTask(body?.task)
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), saved: task } })
+        return
+      }
+      if (route === '/tasks/delete' && request.method === 'POST') {
+        const body = await readBody(request)
+        deleteTask(body?.id)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/tasks/toggle' && request.method === 'POST') {
+        const body = await readBody(request)
+        toggleTask(body?.id, body?.enabled)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/tasks/run' && request.method === 'POST') {
+        const body = await readBody(request)
+        const task = findTask(body?.id)
+        if (!task) throw new Error('任务不存在')
+        const result = await taskEngine.runTask(task, { manual: true })
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), taskResult: result } })
+        return
+      }
+      if (route === '/tasks/report' && request.method === 'GET') {
+        const id = url.searchParams.get('id') || ''
+        const report = (state.taskReports || []).find((entry) => entry.id === id) || null
+        sendJSON(response, 200, { ok: true, data: { report } })
+        return
+      }
+      if (route === '/tasks/runs' && request.method === 'GET') {
+        const taskId = url.searchParams.get('taskId') || ''
+        const limit = Math.max(1, Math.min(200, Number(url.searchParams.get('limit')) || 50))
+        const runs = (state.taskRuns || [])
+          .filter((run) => !taskId || run.taskId === taskId)
+          .slice(0, limit)
+        sendJSON(response, 200, { ok: true, data: { runs, total: (state.taskRuns || []).length } })
+        return
+      }
+      if (route === '/tasks/run' && request.method === 'GET') {
+        const id = url.searchParams.get('id') || ''
+        const run = (state.taskRuns || []).find((entry) => entry.id === id) || null
+        sendJSON(response, 200, { ok: true, data: { run } })
+        return
+      }
+      if (route === '/templates' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: allTemplates(state) })
+        return
+      }
+      if (route === '/templates/save' && request.method === 'POST') {
+        const body = await readBody(request)
+        const template = saveTemplate(state, body?.key, body?.template)
+        persist()
+        sendJSON(response, 200, { ok: true, data: { template, ...allTemplates(state) } })
+        return
+      }
+      if (route === '/templates/delete' && request.method === 'POST') {
+        const body = await readBody(request)
+        deleteTemplate(state, body?.key, body?.id)
+        persist()
+        sendJSON(response, 200, { ok: true, data: allTemplates(state) })
+        return
+      }
+      if (route === '/llm/models' && request.method === 'GET') {
+        try {
+          const data = await llm.listModels(url.searchParams.get('force') === '1')
+          sendJSON(response, 200, { ok: true, data: { ...data, available: true } })
+        } catch (error) {
+          sendJSON(response, 200, {
+            ok: true,
+            data: { available: false, error: error instanceof Error ? error.message : String(error), providers: [] },
+          })
+        }
+        return
+      }
+
+      if (route === '/rule-sets' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: { ruleSets: state.ruleSets || [], catalog: ruleCatalog() } })
+        return
+      }
+      if (route === '/rule-sets/save' && request.method === 'POST') {
+        const body = await readBody(request)
+        const ruleSet = saveEntity('rules', body?.ruleSet)
+        sendJSON(response, 200, { ok: true, data: { ruleSet, ruleSets: state.ruleSets || [] } })
+        return
+      }
+      if (route === '/rule-sets/delete' && request.method === 'POST') {
+        const body = await readBody(request)
+        deleteEntity('rules', body?.id)
+        sendJSON(response, 200, { ok: true, data: { ruleSets: state.ruleSets || [] } })
+        return
+      }
+      if (route === '/rule-sets/test' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = await testRuleSet(body?.id)
+        sendJSON(response, 200, { ok: true, data: result })
+        return
+      }
+      if (route === '/agents' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: { agents: state.agents || [], variables: PROMPT_VARIABLES } })
+        return
+      }
+      if (route === '/agents/save' && request.method === 'POST') {
+        const body = await readBody(request)
+        const agent = saveEntity('agents', body?.agent)
+        sendJSON(response, 200, { ok: true, data: { agent, agents: state.agents || [] } })
+        return
+      }
+      if (route === '/agents/delete' && request.method === 'POST') {
+        const body = await readBody(request)
+        deleteEntity('agents', body?.id)
+        sendJSON(response, 200, { ok: true, data: { agents: state.agents || [] } })
+        return
+      }
+      if (route === '/agents/test' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = await testAgent(body?.id)
+        sendJSON(response, 200, { ok: true, data: result })
+        return
+      }
+      if (route === '/output-templates' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: { templates: state.outputTemplates || [], sections: SECTION_CATALOG } })
+        return
+      }
+      if (route === '/output-templates/save' && request.method === 'POST') {
+        const body = await readBody(request)
+        const template = saveEntity('output', body?.template)
+        sendJSON(response, 200, { ok: true, data: { template, templates: state.outputTemplates || [] } })
+        return
+      }
+      if (route === '/output-templates/delete' && request.method === 'POST') {
+        const body = await readBody(request)
+        deleteEntity('output', body?.id)
+        sendJSON(response, 200, { ok: true, data: { templates: state.outputTemplates || [] } })
+        return
+      }
+      if (route === '/output-templates/preview' && request.method === 'POST') {
+        const body = await readBody(request)
+        const template = body?.id ? (state.outputTemplates || []).find((item) => item.id === body.id) : body?.template
+        if (!template) throw new Error('输出模板不存在')
+        const normalized = normalizeOutputTemplate(template)
+        sendJSON(response, 200, { ok: true, data: { preview: previewTemplate(normalized), template: normalized } })
+        return
+      }
+      if (route === '/orchestrate/generate' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = await generateDraft(body?.kind, body?.prompt)
+        sendJSON(response, 200, { ok: true, data: result })
+        return
+      }
+
+      if (route === '/sources' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: sourceStatus() })
+        return
+      }
+      if (route === '/sources' && request.method === 'POST') {
+        const body = await readBody(request)
+        updateSources(body)
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      if (route === '/sources/test' && request.method === 'POST') {
+        const body = await readBody(request)
+        const id = String(body?.id || '')
+        if (!SOURCE_LABELS[id]) throw new Error('未知数据源')
+        const result = await sources.test(id)
+        sendJSON(response, 200, { ok: true, data: { ...result, id, health: state.sourceHealth } })
+        return
+      }
+      if (route === '/import/preview' && request.method === 'POST') {
+        const body = await readBody(request, 16 * 1024 * 1024)
+        const preview = await buildPreview(body)
+        const token = storePreview(preview, preview.source)
+        sendJSON(response, 200, { ok: true, data: { ...preview, token } })
+        return
+      }
+      if (route === '/import/apply' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = applyPreview(body?.token, body?.codes)
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), import: result } })
+        return
+      }
+      if (route === '/export' && request.method === 'GET') {
+        sendJSON(response, 200, { ok: true, data: exportWatchlist() })
+        return
+      }
+      if (route === '/trash/restore' && request.method === 'POST') {
+        const body = await readBody(request)
+        const result = restoreStocks(body?.codes)
+        sendJSON(response, 200, { ok: true, data: { ...publicPayload(), restore: result } })
+        return
+      }
+      if (route === '/trash/clear' && request.method === 'POST') {
+        clearTrash()
+        sendJSON(response, 200, { ok: true, data: publicPayload() })
+        return
+      }
+      sendJSON(response, 404, { ok: false, error: '未知接口' })
+    } catch (error) {
+      const status = Number(error?.status) >= 400 ? Number(error.status) : 400
+      sendJSON(response, status, { ok: false, error: error instanceof Error ? error.message : String(error) })
+    }
+  }
+
+  ctx.effect(
+    () =>
+      ctx.webServer.register({
+        kind: 'prefix',
+        path: API_PREFIX,
+        handler: (request, response) => {
+          handleAPI(request, response)
+        },
+      }),
+    'stock-watch: http api',
+  )
+
+  /* ---------------------------------------------------------------- */
+  /* Cron scanner                                                      */
+  /* ---------------------------------------------------------------- */
+
+  ctx.effect(() => {
+    const tick = () => {
+      if (!state.settings.autoScan) return
+      const parsed = parseCron(state.settings.cron)
+      if (!parsed) return
+      const now = new Date()
+      if (!cronMatches(parsed, now)) return
+      const key = minuteKey(now)
+      if (key === lastCronMinute) return
+      lastCronMinute = key
+      scanAll('cron')
+    }
+    const timer = setInterval(tick, TICK_MS)
+    const startup = setTimeout(() => {
+      if (state.stocks.length === 0) return
+      if (Date.now() - (state.lastScanAt || 0) < 10 * 60_000) return
+      scanAll('startup')
+    }, 6000)
+    return () => {
+      clearInterval(timer)
+      clearTimeout(startup)
+    }
+  }, 'stock-watch: cron')
+
+  /* Auto quote refresh: every 10 minutes during trading sessions, prices only. */
+  ctx.effect(() => {
+    const tick = () => {
+      if (state.settings.autoQuotes === false) return
+      if (state.stocks.length === 0) return
+      if (!inQuoteWindow(new Date())) return
+      if (Date.now() - lastAutoQuoteAt < 10 * 60_000) return
+      lastAutoQuoteAt = Date.now()
+      refreshQuotes(true)
+    }
+    const timer = setInterval(tick, 60_000)
+    const warm = setTimeout(tick, 12_000)
+    return () => {
+      clearInterval(timer)
+      clearTimeout(warm)
+    }
+  }, 'stock-watch: quotes')
+
+  ctx.effect(() => {
+    const tick = () => {
+      try {
+        taskEngine.tick()
+      } catch {
+        // A failing type must not stop the scheduler for other tasks.
+      }
+    }
+    const timer = setInterval(tick, TICK_MS)
+    const warm = setTimeout(tick, 8000)
+    return () => {
+      clearInterval(timer)
+      clearTimeout(warm)
+    }
+  }, 'stock-watch: tasks')
+
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      const cfg = state.settings.anomaly
+      if (!cfg || cfg.enabled === false) return
+      const interval = Math.max(30, cfg.intervalSec || 60) * 1000
+      if (Date.now() - anomalyMonitor.lastCheckAt() < interval) return
+      anomalyMonitor.check().catch(() => {})
+    }, 15_000)
+    return () => clearInterval(timer)
+  }, 'stock-watch: anomaly')
+
+  /* ---------------------------------------------------------------- */
+  /* Agent tool                                                        */
+  /* ---------------------------------------------------------------- */
+
+  const describe = () => {
+    const payload = publicPayload()
+    return {
+      watchlist: payload.stocks.map((stock) => ({
+        code: stock.code,
+        name: stock.name,
+        kind: stock.kind,
+        price: stock.quote?.price ?? null,
+        changePct: stock.quote?.changePct ?? null,
+        action: stock.advice?.action ?? null,
+        score: stock.advice?.score ?? null,
+        summary: stock.advice?.summary ?? null,
+      })),
+      market: payload.market
+        ? { regime: payload.market.regime, score: payload.market.score, indices: payload.market.indices }
+        : null,
+      sources: payload.sources,
+      pushLog: payload.pushLog.slice(0, 3),
+      trash: payload.trash.map((item) => ({
+        code: item.code,
+        name: item.name,
+        kind: item.kind,
+        deletedAt: item.deletedAt,
+      })),
+      settings: payload.settings,
+      lastScanAt: payload.lastScanAt,
+      lastScanError: payload.lastScanError,
+    }
+  }
+
+  const toolDefinition = {
+    name: 'stock_watch',
+    description:
+      '管理「个股雷达」：list 查看自选/回收站/任务与最近建议；add 录入代码或名称；import 批量导入；remove 移入回收站；restore 恢复；scan 扫描（force=true 全量刷新）；push 推送一段文字；tasks 列出任务与类型；run-task 按任务 id 立即执行；report 输出完整建议。',
+    parameters: {
+      type: 'object',
+      properties: {
+        action: {
+          type: 'string',
+          enum: ['list', 'add', 'import', 'remove', 'restore', 'scan', 'push', 'tasks', 'run-task', 'anomaly', 'report'],
+          description: '操作类型',
+        },
+        query: { type: 'string', description: 'add 时传代码/名称；run-task 时传任务 id' },
+        text: { type: 'string', description: 'import 时传多行代码/名称；push 时传要推送的文字' },
+        force: { type: 'boolean', description: 'scan 时是否清空缓存做全量刷新' },
+        code: { type: 'string', description: 'remove/restore 时传代码；restore 省略则恢复全部' },
+      },
+      required: ['action'],
+      additionalProperties: false,
+    },
+    output: {
+      schema: { type: 'object', additionalProperties: true },
+      render: (_args, value) => [
+        { type: 'text', text: typeof value === 'string' ? value : JSON.stringify(value, null, 2) },
+      ],
+    },
+    async execute(args) {
+      const action = args && typeof args === 'object' ? args.action : undefined
+      try {
+        if (action === 'list') return { ok: true, ...describe() }
+        if (action === 'add') {
+          const result = await addStock(args.query)
+          return { ok: true, added: result.stock, message: '已加入自选并开始扫描' }
+        }
+        if (action === 'import') {
+          const entries = splitTokens(args.text)
+          if (entries.length === 0) return { ok: false, error: '请提供要导入的代码或名称' }
+          const preview = await previewEntries(entries, new Set(state.stocks.map((stock) => stock.code)))
+          const token = storePreview(preview, 'tool')
+          const result = applyPreview(token, preview.items.filter((item) => item.status === 'new').map((item) => item.code))
+          return { ok: true, ...result, items: preview.items }
+        }
+        if (action === 'remove') {
+          const result = removeStock(args.code)
+          return { ok: true, removed: result.code, message: '已移入回收站，可用 restore 恢复' }
+        }
+        if (action === 'restore') {
+          const result = restoreStocks(args.code ? [args.code] : [])
+          return { ok: true, ...result }
+        }
+        if (action === 'push') {
+          const text = String(args.text || '').trim()
+          if (!text) return { ok: false, error: '请提供要推送的内容' }
+          const result = await deliver({ title: '个股雷达', text })
+          return result.ok ? { ok: true, ...result } : { ok: false, error: result.error }
+        }
+        if (action === 'tasks') {
+          return {
+            ok: true,
+            types: taskEngine.listTypes().map((type) => ({ id: type.id, label: type.label })),
+            tasks: (state.tasks || []).map((task) => ({
+              id: task.id,
+              name: task.name,
+              type: task.type,
+              cron: task.cron,
+              enabled: task.enabled,
+              nextRunAt: taskEngine.nextRunAt(task.cron),
+              lastRunAt: task.lastRunAt,
+              lastStatus: task.lastStatus,
+              lastSummary: task.lastSummary,
+            })),
+          }
+        }
+        if (action === 'anomaly') {
+          const check = args.force === true ? await anomalyMonitor.check({ manual: true, force: true }) : null
+          return {
+            ok: true,
+            settings: state.settings.anomaly,
+            alerts: (state.alerts || []).slice(0, 20),
+            check,
+          }
+        }
+        if (action === 'run-task') {
+          const task = findTask(String(args.query || ''))
+          if (!task) return { ok: false, error: '任务不存在，先用 tasks 查看' }
+          const result = await taskEngine.runTask(task, { manual: true })
+          return result.ok
+            ? { ok: true, run: result.run, report: result.report }
+            : { ok: false, error: result.error }
+        }
+        if (action === 'scan') {
+          const result = await scanAll('tool', { force: args.force === true })
+          if (!result.ok) return { ok: false, error: result.error }
+          return { ok: true, ...describe(), scan: { count: result.count, errors: result.errors, forced: args.force === true } }
+        }
+        if (action === 'report') {
+          const payload = publicPayload()
+          return {
+            ok: true,
+            generatedAt: new Date(payload.lastScanAt || Date.now()).toISOString(),
+            market: payload.market,
+            stocks: payload.stocks.map((stock) => ({
+              code: stock.code,
+              name: stock.name,
+              kind: stock.kind,
+              quote: stock.quote,
+              trend: stock.trend,
+              boards: stock.boards.slice(0, 6),
+              peers: stock.peers,
+              news: stock.news ? stock.news.items : [],
+              advice: stock.advice,
+            })),
+            disclaimer: '以上为基于公开行情与规则模型的量化提示，不构成投资建议。',
+          }
+        }
+        return { ok: false, error: 'action 必须是 list、add、import、remove、restore、scan、push、tasks、run-task、anomaly 或 report' }
+      } catch (error) {
+        return { ok: false, error: error instanceof Error ? error.message : String(error) }
+      }
+    },
+  }
+
+  const registerTool = (registry) => {
+    ctx.effect(() => registry.register(toolDefinition), 'stock-watch: agent tool')
+  }
+  const readyTools = ctx.get('tools')
+  if (readyTools) registerTool(readyTools)
+  else if (typeof ctx.inject === 'function') ctx.inject(['tools'], (scope) => registerTool(scope.tools))
+  else
+    setTimeout(() => {
+      const late = ctx.get('tools')
+      if (late) registerTool(late)
+    }, 3000)
+
+  ctx.logger?.info?.(`stock-watch ready (${state.stocks.length} symbols, data: ${dataDir()})`)
+
+  return async () => {
+    await saver.flush()
+  }
+}
+
+
+// reload-probe 1796025395399

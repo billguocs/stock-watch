@@ -1,0 +1,6604 @@
+/**
+ * 个股雷达 / Stock Radar — Client half.
+ *
+ * Registers a sidebar panel icon plus the matching main panel. All data comes
+ * from the package's Host half over the loopback JSON API; nothing here talks
+ * to a market data vendor directly.
+ */
+
+window.__ModuleLoader__.load({
+  id: '@local/dsh-stock-watch',
+  factory(require) {
+    const React = require('react')
+    const h = React.createElement
+    const { useCallback, useEffect, useMemo, useRef, useState } = React
+
+    const NS = 'stock-watch'
+
+    const ZH = {
+      'nav.label': '个股雷达',
+      'app.title': '个股雷达',
+      'app.countSuffix': ' 只自选',
+      'app.autoScan': '自动扫描',
+      'app.manualOnly': '手动扫描',
+      'app.lastScan': '上次扫描',
+      'app.never': '尚未扫描',
+      'app.scanning': '扫描中…',
+      'app.loading': '加载中…',
+      'quote.preopen': '未开盘',
+      'quote.suspended': '停牌',
+      'kind.astock': 'A股',
+      'kind.etf': 'ETF',
+      'kind.hk': '港股',
+      'detail.hkNoConcept': '港股暂无概念板块数据，建议以技术面与恒生科技指数为准。',
+      'sources.title': '数据源',
+      'sources.primary': '主源',
+      'sources.setPrimary': '设为主源',
+      'sources.test': '测试',
+      'sources.testing': '测试中…',
+      'sources.ok': '正常',
+      'sources.fail': '失败',
+      'sources.never': '未使用',
+      'sources.needOne': '至少启用一个数据源',
+      'import.title': '添加 / 导入',
+      'import.tab.text': '文本',
+      'import.tab.image': '图片',
+      'import.tab.json': 'JSON',
+      'import.textPlaceholder': '每行一个代码或名称，也支持逗号/空格分隔\n例如：600519, 588200, 09988',
+      'import.imageHint': '拖入或选择截图（PNG/JPG/WebP），自动识别其中代码',
+      'import.jsonHint': '选择 WorkBuddy 的「自选股列表.json」或本插件导出的 JSON',
+      'import.parse': '解析',
+      'import.parsing': '识别中…',
+      'import.apply': '导入所选',
+      'import.applying': '导入中…',
+      'import.export': '导出 JSON',
+      'import.status.new': '新增',
+      'import.status.exists': '已存在',
+      'import.status.duplicate': '重复',
+      'import.status.invalid': '未匹配',
+      'import.empty': '没有可导入的标的',
+      'import.summary.new': '新增',
+      'import.summary.exists': '已存在',
+      'import.summary.duplicate': '重复',
+      'import.summary.invalid': '未匹配',
+      'import.chooseFile': '选择文件',
+      'import.done': '已导入',
+      'import.quickAdd': '快速添加单只',
+      'import.visionOk': '视觉桥可用，将自动识别截图',
+      'import.visionMissing': '未检测到视觉桥（modlens），图片识别不可用；可用文本/JSON 导入',
+      'import.tab.trash': '回收站',
+      'trash.empty': '回收站是空的',
+      'trash.restore': '恢复所选',
+      'trash.restoring': '恢复中…',
+      'trash.clear': '清空回收站',
+      'trash.clearConfirm': '确认清空',
+      'trash.cleared': '回收站已清空',
+      'trash.deletedAt': '删除于',
+      'notice.toTrash': '已移入回收站',
+      'notice.restored': '已恢复',
+      'push.title': '推送',
+      'push.enabled': '启用推送',
+      'push.channel.dingtalk': '钉钉',
+      'push.channel.wecom': '企微',
+      'push.channel.webhook': '自定义',
+      'push.webhook': 'Webhook 地址',
+      'push.secret': '加签密钥（可选）',
+      'push.secretSet': '密钥已设置，留空不修改',
+      'push.test': '发送测试',
+      'push.testing': '发送中…',
+      'push.ok': '推送成功',
+      'push.fail': '推送失败',
+      'push.log': '最近推送',
+      'push.needEnable': '请先启用推送',
+      'push.channel.feishu': '飞书',
+      'push.channel.bark': 'Bark',
+      'push.channel.serverchan': 'Server酱',
+      'push.channel.pushplus': 'PushPlus',
+      'push.channel.telegram': 'Telegram',
+      'push.feishuSecret': '飞书签名密钥（可选）',
+      'push.barkEndpoint': 'Bark 服务地址',
+      'push.barkKey': 'Bark Key',
+      'push.serverKey': 'Server酱 SendKey',
+      'push.pushplusToken': 'PushPlus Token',
+      'push.botToken': '机器人 Token',
+      'push.chatId': 'Chat ID',
+      'push.savedKeep': '已保存，留空不修改',
+      'push.verified': '已验证',
+      'push.notTested': '已保存，未测试',
+      'push.notConfigured': '未配置',
+      'push.statusTitle': '通道状态',
+      'push.verifiedList': '已验证通道',
+      'push.savedList': '已保存通道',
+      'push.verifiedAt': '测试通过时间',
+      'push.lastError': '最近一次测试失败',
+      'push.needTest': '测试通过后，定时任务才能选择该通道。',
+      'push.hint.dingtalk': '钉钉群机器人 Webhook；配置加签密钥后自动签名。',
+      'push.hint.wecom': '企业微信群机器人 Webhook 地址。',
+      'push.hint.feishu': '飞书自定义机器人 Webhook；开启签名校验时填写密钥。',
+      'push.hint.bark': 'Bark App 的推送地址与 Key，例如 https://api.day.app/你的Key。',
+      'push.hint.serverchan': 'Server酱的 SendKey。',
+      'push.hint.pushplus': 'PushPlus 的 token，消息以 markdown 发送。',
+      'push.hint.telegram': 'Telegram Bot Token 与接收消息的 Chat ID。',
+      'push.hint.webhook': '任意 HTTP 接口，POST JSON {source,title,text,at}。',
+      'task.base': '基本信息',
+      'task.schedule': '触发时间',
+      'task.scheduleMode': '设置方式',
+      'task.mode.cron': 'cron 表达式',
+      'task.mode.interval': '间隔执行',
+      'task.mode.times': '每日时点',
+      'task.dayScope': '执行日',
+      'task.days.all': '自然日',
+      'task.days.weekday': '仅工作日',
+      'task.days.trading': '仅交易日',
+      'task.dayScopeHint': '交易日按 A 股/港股休市日历判断，任一市场开市即执行。',
+      'task.interval': '时间窗口',
+      'task.every': '每',
+      'task.minutes': '分钟',
+      'task.intervalHint': '在窗口内按间隔触发，窗口外不执行。',
+      'task.times': '执行时点',
+      'task.timesHint': '用逗号分隔的 HH:MM，例如 09:40,10:30,13:10,14:30,15:40。',
+      'task.timesRequired': '请至少填写一个合法的 HH:MM 时点',
+      'task.everyRequired': '间隔分钟数需大于 0',
+      'task.ruleTemplate': '规则模板',
+      'task.ruleTemplatePick': '选择规则模板…',
+      'task.ruleTemplateHint': '套用模板会覆盖阈值与时点参数。',
+      'task.llm': '大模型',
+      'task.provider': '模型服务商',
+      'task.providerPick': '选择服务商…',
+      'task.model': '模型',
+      'task.modelPick': '选择模型…',
+      'task.loading': '加载中…',
+      'task.llmUnavailable': '当前环境未提供大模型服务',
+      'task.promptTemplate': '提示词模板',
+      'task.promptCustom': '自定义提示词',
+      'task.custom': '自定义',
+      'task.system': '系统提示词',
+      'task.systemHint': '可留空，默认使用模板中的系统设定。',
+      'task.prompt': '用户提示词',
+      'task.promptHint': '支持 {{stocks}} {{indices}} {{breadth}} {{regime}} {{news}} {{memory}} 等占位符。',
+      'task.promptVars': '占位符：{{date}} {{weekday}} {{time}} {{regime}} {{indices}} {{breadth}} {{stocks}} {{news}} {{memory}}',
+      'task.tplSave': '另存为模板',
+      'task.tplName': '模板名称',
+      'task.tplNameRequired': '请填写模板名称',
+      'task.promptRequired': '提示词不能为空',
+      'task.tplSaved': '模板已保存',
+      'task.tplDeleted': '模板已删除',
+      'task.tplDelete': '删除模板',
+      'task.savedFromTask': '从任务编辑器保存',
+      'task.notifyChannel': '通知通道',
+      'task.notifyFollow': '跟随全局推送设置',
+      'task.notifyHint': '只列出测试通过的通道；选择「跟随全局」则使用设置里的全局通道。',
+      'task.channelUnverified': '该通道未通过测试，请先在设置里测试通过',
+      'task.pickVerified': '请选择已验证通道',
+      'task.globalUnverified': '全局通道未验证',
+      'task.fileHint': '文件输出会同时生成 markdown 与深色 HTML 报告。',
+      'task.pipeline': '编排流水线',
+      'task.pipelineHint': '按「获取数据 → 分析数据 → 汇总输出」固定三段执行，规则命中会覆盖动作。',
+      'task.collect': '获取数据',
+      'task.auto': '自动',
+      'task.autoBlocks': '自动补全',
+      'task.baseData': '基础数据',
+      'task.depsHint': '会按所选规则与提示词自动勾选所需数据，避免缺数据导致判断偏差。',
+      'task.analyze': '分析数据',
+      'task.analyzeMode.rule': '仅规则',
+      'task.analyzeMode.agent': '仅智能体',
+      'task.analyzeMode.both': '规则 + 智能体',
+      'task.analyzeHint': '智能体只对已采集的数据做推理，不自行取数。',
+      'task.ruleSet': '规则集',
+      'task.agent': '智能体',
+      'task.outputTemplate': '输出模板',
+      'task.htmlOutput': '同时生成 HTML 报告',
+      'task.templateFollow': '跟随主模板',
+      'task.outputTemplateHint': '可为每种输出方式单独指定模板，留空则跟随主模板。',
+      'task.outputTemplatePick': '该输出的模板',
+      'task.nameHint': '任务名称会出现在推送标题和报告文件名里。',
+      'catalog.rules': '规则集',
+      'catalog.agents': '智能体',
+      'catalog.outputs': '输出模板',
+      'catalog.new': '新建',
+      'catalog.empty': '还没有内容，点「新建」或「AI 生成」',
+      'catalog.builtin': '内置',
+      'catalog.custom': '副本',
+      'catalog.aiGen': 'AI 生成',
+      'catalog.aiHint': '描述你的需求，由大模型生成草稿；保存前可继续修改。',
+      'catalog.aiPlaceholder': '例如：只盯港股，跌破 20 日均线或放量 2 倍才提醒，结论尽量简短',
+      'catalog.generate': '生成草稿',
+      'catalog.generating': '生成中…',
+      'catalog.aiDone': '草稿已生成，检查后保存',
+      'catalog.save': '保存',
+      'catalog.saving': '保存中…',
+      'catalog.cancel': '取消',
+      'catalog.delete': '删除',
+      'catalog.confirmDelete': '确认删除？',
+      'catalog.confirm': '确认',
+      'catalog.test': '测试',
+      'catalog.preview': '预览',
+      'catalog.testResult': '测试结果',
+      'catalog.saved': '已保存',
+      'catalog.deleted': '已删除',
+      'catalog.name': '名称',
+      'catalog.nameRequired': '请填写名称',
+      'catalog.desc': '说明',
+      'catalog.enabled': '启用',
+      'catalog.ruleData': '需要数据',
+      'catalog.ruleDataHint': '任务选用该规则集时会自动采集这里勾选的数据块。',
+      'catalog.promptData': '该提示词需要的数据',
+      'catalog.up': '上移',
+      'catalog.down': '下移',
+      'catalog.remove': '移除',
+      'catalog.addRule': '添加规则',
+      'catalog.provider': '服务商',
+      'catalog.model': '模型',
+      'catalog.temp': '温度',
+      'catalog.maxTokens': '最大输出',
+      'catalog.system': '系统提示词',
+      'catalog.prompt': '用户提示词',
+      'catalog.vars': '可用变量',
+      'catalog.format': '格式',
+      'catalog.text': '纯文本',
+      'catalog.sections': '输出章节',
+      'catalog.stocks': '标的数',
+      'tab.watchlist': '自选',
+      'tab.rules': '规则',
+      'tab.agents': '智能体',
+      'tab.outputs': '输出',
+      'tab.tasks': '定时任务',
+      'tab.anomaly': '异动',
+      'tab.review': '复盘',
+      'tab.settings': '设置',
+      'task.title': '定时任务',
+      'task.new': '新建任务',
+      'task.edit': '编辑',
+      'task.delete': '删除',
+      'task.confirmDelete': '确认删除',
+      'task.run': '运行',
+      'task.running': '运行中…',
+      'task.enabled': '已启用',
+      'task.disabled': '已停用',
+      'task.next': '下次',
+      'task.never': '未安排',
+      'task.noTasks': '还没有任务，点「新建任务」创建',
+      'task.name': '任务名称',
+      'task.type': '任务类型',
+      'task.cron': 'Cron 表达式',
+      'task.cronHint': '五段格式，按本机时区执行',
+      'task.params': '参数',
+      'task.outputs': '输出',
+      'task.output.panel': '面板',
+      'task.output.push': '推送',
+      'task.output.file': '文件',
+      'task.output.webhook': 'Webhook',
+      'task.webhookUrl': '任务 Webhook 地址',
+      'task.result': '运行结果',
+      'task.viewReport': '查看报告',
+      'task.noReport': '暂无报告',
+      'task.runOk': '成功',
+      'task.runFail': '失败',
+      'task.history': '历史',
+      'task.back': '返回',
+      'task.allHistory': '全部历史',
+      'report.open': '报告中心',
+      'report.title': '报告中心',
+      'report.subtitle': '左侧选一次运行，右侧看报告、复盘与统计',
+      'report.close': '关闭',
+      'report.empty': '还没有运行记录',
+      'report.pick': '从左侧选择一次运行',
+      'report.loading': '加载中…',
+      'report.error': '该次运行暂无法复盘',
+      'report.noDecisions': '这份报告没有可识别的个股动作',
+      'report.noSuggestions': '暂没有可优化点',
+      'audit.score': '审计分',
+      'audit.grade': '评级',
+      'audit.pending': '待判定',
+      'audit.coverage': '已判定',
+      'audit.graded': '已评分运行',
+      'audit.optimize': '优化提示词',
+      'audit.loading': '正在生成对比…',
+      'audit.undo': '撤销这次修改',
+      'audit.applied': '已应用，可撤销',
+      'audit.undone': '已撤销上一次修改',
+      'audit.proposal': '提示词对比',
+      'audit.unsupported': '无法生成建议',
+      'audit.confirm': '确认应用',
+      'audit.cancel': '取消',
+      'audit.appendOnly': '只追加审计约束，不删除原文；确认后立即生效。',
+      'report.decisions': '个股判定',
+      'report.price': '触发价',
+      'report.action': '动作',
+      'report.task': '任务',
+      'report.judged': '已判定',
+      'report.pending': '待判定',
+      'report.avgExcess': '平均超额',
+      'report.dimension.direction': '猜涨跌',
+      'report.dimension.stock': '个股跑赢',
+      'report.dimension.market': '大盘方向',
+      'report.call.up': '看多',
+      'report.call.down': '看空',
+      'report.call.none': '未表态',
+      'report.byAction': '分动作统计',
+      'report.byTask': '分任务统计',
+      'report.suggestions': '可优化点',
+      'report.statsTitle': '历史统计',
+      'report.refresh': '重新计算',
+      'report.runs': '份报告',
+      'report.daysUnit': '天',
+      'report.allTasks': '全部任务',
+      'report.tab.report': '报告',
+      'report.tab.review': '复盘',
+      'report.tab.stats': '统计',
+      'task.historyTitle': '运行历史',
+      'task.historyEmpty': '还没有运行记录',
+      'task.runDetail': '运行详情',
+      'task.output': '完整输出',
+      'task.trigger': '触发',
+      'task.duration': '耗时',
+      'task.status.ok': '成功',
+      'task.status.quiet': '无新进展',
+      'task.status.error': '失败',
+      'task.trigger.manual': '手动触发',
+      'task.trigger.key': '关键时点',
+      'task.trigger.jump': '异动触发',
+      'task.trigger.quiet': '无新进展',
+      'task.trigger.scheduled': '定时',
+      'anomaly.title': '异动监控',
+      'anomaly.enabled': '启用监控',
+      'anomaly.jump': '涨跌骤变阈值（百分点）',
+      'anomaly.volume': '量比阈值',
+      'anomaly.cooldown': '冷却（分钟）',
+      'anomaly.push': '异动时推送',
+      'anomaly.market': '含大盘异动',
+      'anomaly.check': '立即检查',
+      'anomaly.checking': '检查中…',
+      'anomaly.clear': '清空记录',
+      'anomaly.confirmClear': '确认清空',
+      'anomaly.empty': '暂无异动记录',
+      'anomaly.found': '发现',
+      'anomaly.none': '本轮无新异动',
+      'anomaly.settings': '监控设置',
+      'anomaly.countSuffix': '条',
+      'anomaly.cleared': '记录已清空',
+      'anomaly.rulesHint':
+        '涨停/跌停按封板状态提示：持续封板只提示一次，开板与回封各提示一次；放量、20 日新高/新低每天各提示一次；急涨急跌与大盘异动按冷却时间提示。',
+      'review.title': '复盘',
+      'review.days': '回看',
+      'review.judged': '样本',
+      'review.rate': '命中率',
+      'review.avgExcess': '平均超额',
+      'review.actions': '分动作',
+      'review.records': '明细',
+      'review.empty': '暂无足够的历史记录',
+      'review.loading': '计算中…',
+      'review.refresh': '刷新',
+      'review.pending': '待验证',
+      'review.excess': '超额',
+      'app.scanNow': '立即扫描',
+      'app.refresh': '刷新',
+      'app.add': '添加个股',
+      'app.cancel': '取消',
+      'app.settings': '扫描设置',
+      'app.save': '保存',
+      'app.saving': '保存中…',
+      'app.remove': '移除',
+      'app.confirmRemove': '确认移除',
+      'app.disclaimer': '数据来自东方财富公开行情，规则模型仅供研究参考，不构成投资建议。',
+      'market.title': '大盘',
+      'market.regime.strong': '强势',
+      'market.regime.up': '偏强',
+      'market.regime.flat': '震荡',
+      'market.regime.down': '偏弱',
+      'market.regime.weak': '弱势',
+      'market.sentiment': '市场情绪',
+      'market.leaders': '领涨概念',
+      'market.above': '上证位于 20 日线上方',
+      'market.below': '上证位于 20 日线下方',
+      'market.hkLabel': '港股情绪',
+      'market.hkAbove': '恒科位于 20 日线上方',
+      'market.hkBelow': '恒科位于 20 日线下方',
+      'market.auto': '自动运行',
+      'market.autoQuotes': '交易日每 10 分钟',
+      'market.autoOff': '已关闭自动刷新',
+      'market.lastRefresh': '最新刷新',
+      'market.refreshQuotes': '刷新股价',
+      'market.refreshQuotesHint': '仅更新股价与涨跌幅',
+      'market.refreshNews': '刷新资讯',
+      'market.refreshNewsHint': '重新拉取自选股资讯',
+      'news.updated': '更新于',
+      'news.never': '未更新',
+      'news.refresh': '刷新资讯',
+      'empty.title': '还没有自选股',
+      'empty.desc': '输入股票代码或名称，开始追踪行情、相关概念、同类股票与资讯。',
+      'add.placeholder': '输入代码或名称，如 600519 / 贵州茅台',
+      'add.submit': '添加',
+      'add.adding': '添加中…',
+      'add.notFound': '未找到匹配的 A 股',
+      'list.title': '自选列表',
+      'list.empty': '暂无自选股',
+      'detail.none': '选择左侧个股查看操作建议',
+      'forecast.title': '价格预测与关键点位',
+      'forecast.chart': '日内 K 线',
+      'forecast.chartHint': '红虚线压力、绿虚线支撑、灰线中枢；琥珀色虚线为鼠标所在分钟收盘价（未悬停时为现价），灰色横线为鼠标位置价格。',
+      'forecast.chartLoading': '日内数据加载中…',
+      'forecast.chartEmpty': '暂无日内数据',
+      'forecast.chartFailed': '日内数据加载失败',
+      'forecast.chartLegend': '压力 / 支撑 / 中枢',
+      'forecast.bias.long': '偏多',
+      'forecast.bias.short': '偏空',
+      'forecast.bias.neutral': '中性',
+      'forecast.atr': '日均波幅',
+      'forecast.mustUp': '必涨 100',
+      'forecast.mustDown': '必跌 -100',
+      'forecast.neutralPoint': '中性 0',
+      'forecast.plan': '当日计划',
+      'forecast.longTrigger': '开多触发',
+      'forecast.longTarget': '多头目标',
+      'forecast.shortTarget': '空头目标',
+      'forecast.stop': '止损位',
+      'forecast.pivot': '日内中枢',
+      'forecast.levels': '关键点位',
+      'forecast.near': '当前',
+      'forecast.resistance': '压力',
+      'forecast.support': '支撑',
+      'forecast.strong': '强',
+      'forecast.medium': '中',
+      'forecast.weak': '弱',
+      'forecast.horizon': '价格预测',
+      'forecast.days5': '5 个交易日',
+      'forecast.days30': '30 个交易日',
+      'forecast.range': '区间',
+      'forecast.confidence.high': '信心高',
+      'forecast.confidence.medium': '信心中',
+      'forecast.confidence.low': '信心低',
+      'forecast.reasons': '多空原因',
+      'forecast.bull': '看多依据',
+      'forecast.bear': '看空依据',
+      'forecast.noReasons': '暂无足够的同向信号',
+      'forecast.scoreNote': '评分为规则引擎综合分，正值为多、负值为空，仅作量化参考。',
+      'detail.advice': '操作建议',
+      'detail.reasons': '判断依据',
+      'detail.risks': '风险提示',
+      'detail.technical': '技术面',
+      'detail.concepts': '相关概念',
+      'detail.peers': '同类个股',
+      'detail.news': '相关资讯',
+      'detail.noNews': '暂无资讯',
+      'detail.noPeers': '暂无同类数据',
+      'detail.noBoards': '暂无概念数据',
+      'detail.support': '20 日支撑',
+      'detail.resistance': '20 日压力',
+      'detail.ma5': 'MA5',
+      'detail.ma10': 'MA10',
+      'detail.ma20': 'MA20',
+      'detail.ma60': 'MA60',
+      'detail.rsi': 'RSI(14)',
+      'detail.volRatio': '量比',
+      'detail.fiveDay': '5 日涨跌',
+      'detail.twentyDay': '20 日涨跌',
+      'detail.position': '建议仓位',
+      'detail.score': '综合评分',
+      'detail.confidence': '信号强度',
+      'detail.industry': '行业',
+      'confidence.high': '强',
+      'confidence.medium': '中',
+      'confidence.low': '弱',
+      'action.add': '加仓',
+      'action.hold': '持有',
+      'action.watch': '观望',
+      'action.trim': '减仓',
+      'action.avoid': '回避',
+      'news.pos': '偏多',
+      'news.neg': '偏空',
+      'news.neutral': '中性',
+      'error.load': '数据加载失败',
+      'error.retry': '重试',
+      'settings.cron': 'cron 表达式',
+      'settings.cronHint': '五段格式，按本机时区执行，例如 */10 9-15 * * 1-5',
+      'settings.auto': '启用定时扫描',
+      'settings.news': '扫描时抓取个股新闻',
+      'settings.saved': '设置已保存',
+      'settings.title': '设置',
+      'settings.subtitle': '通用 · 消息通道 · 数据通道',
+      'settings.general': '通用',
+      'settings.vision': '视觉识别',
+      'settings.visionOk': '视觉桥可用',
+      'settings.visionMissing': '视觉桥不可用（未配置 modlens 引擎）',
+      'settings.visionHint': '图片导入依赖 modlens；在 DSH 插件设置里配置 Gemini 或 OpenAI 兼容视觉模型后可用。',
+      'sources.hint': '主源失败会自动切到备用源；连续失败会短暂熔断。',
+      'settings.invalid': 'cron 表达式无效',
+      'notice.added': '已添加，正在扫描…',
+      'notice.removed': '已移除',
+      'notice.scanDone': '扫描完成',
+      'notice.deepScanDone': '全量刷新完成',
+      'notice.quotesRefreshed': '股价已刷新',
+      'notice.newsRefreshed': '资讯已刷新',
+      'notice.newsRefreshedOne': '个股资讯已刷新',
+      'app.deepScan': '全量刷新',
+      'app.deepScanHint': '清空 K 线/概念/同类/新闻缓存后重新扫描',
+      'app.latestRefresh': '最新刷新',
+      'footer.updated': '更新于',
+      'footer.stocks': '股票',
+      'nav.hint': '自选个股与操作建议',
+    }
+
+    const EN = {
+      'nav.label': 'Stock Radar',
+      'app.title': 'Stock Radar',
+      'app.countSuffix': ' symbols',
+      'app.autoScan': 'Auto scan',
+      'app.manualOnly': 'Manual scan',
+      'app.lastScan': 'Last scan',
+      'app.never': 'Not scanned yet',
+      'app.scanning': 'Scanning…',
+      'app.loading': 'Loading…',
+      'quote.preopen': 'Pre-open',
+      'quote.suspended': 'Suspended',
+      'kind.astock': 'A-share',
+      'kind.etf': 'ETF',
+      'kind.hk': 'HK',
+      'detail.hkNoConcept': 'Hong Kong boards are unavailable; technicals and HSTECH drive this view.',
+      'sources.title': 'Data sources',
+      'sources.primary': 'Primary',
+      'sources.setPrimary': 'Make primary',
+      'sources.test': 'Test',
+      'sources.testing': 'Testing…',
+      'sources.ok': 'OK',
+      'sources.fail': 'Failed',
+      'sources.never': 'Never used',
+      'sources.needOne': 'Keep at least one source enabled',
+      'import.title': 'Add / Import',
+      'import.tab.text': 'Text',
+      'import.tab.image': 'Image',
+      'import.tab.json': 'JSON',
+      'import.textPlaceholder': 'One code or name per line, or comma separated\ne.g. 600519, 588200, 09988',
+      'import.imageHint': 'Drop or pick a screenshot (PNG/JPG/WebP); codes are extracted automatically',
+      'import.jsonHint': 'Pick a WorkBuddy watchlist JSON or one exported by this plugin',
+      'import.parse': 'Parse',
+      'import.parsing': 'Reading…',
+      'import.apply': 'Import selected',
+      'import.applying': 'Importing…',
+      'import.export': 'Export JSON',
+      'import.status.new': 'New',
+      'import.status.exists': 'Exists',
+      'import.status.duplicate': 'Duplicate',
+      'import.status.invalid': 'No match',
+      'import.empty': 'Nothing to import',
+      'import.summary.new': 'new',
+      'import.summary.exists': 'existing',
+      'import.summary.duplicate': 'duplicate',
+      'import.summary.invalid': 'unmatched',
+      'import.chooseFile': 'Choose file',
+      'import.done': 'Imported',
+      'import.quickAdd': 'Quick add one',
+      'import.visionOk': 'Vision bridge available; screenshots are read automatically',
+      'import.visionMissing': 'No vision bridge (modlens); image import is unavailable — use text or JSON',
+      'import.tab.trash': 'Trash',
+      'trash.empty': 'Trash is empty',
+      'trash.restore': 'Restore selected',
+      'trash.restoring': 'Restoring…',
+      'trash.clear': 'Empty trash',
+      'trash.clearConfirm': 'Confirm clear',
+      'trash.cleared': 'Trash emptied',
+      'trash.deletedAt': 'Deleted',
+      'notice.toTrash': 'Moved to trash',
+      'notice.restored': 'Restored',
+      'push.title': 'Push',
+      'push.enabled': 'Enable push',
+      'push.channel.dingtalk': 'DingTalk',
+      'push.channel.wecom': 'WeCom',
+      'push.channel.webhook': 'Webhook',
+      'push.webhook': 'Webhook URL',
+      'push.secret': 'Signing secret (optional)',
+      'push.secretSet': 'Secret saved; leave blank to keep',
+      'push.test': 'Send test',
+      'push.testing': 'Sending…',
+      'push.ok': 'Push OK',
+      'push.fail': 'Push failed',
+      'push.log': 'Recent pushes',
+      'push.needEnable': 'Enable push first',
+      'push.channel.feishu': 'Feishu',
+      'push.channel.bark': 'Bark',
+      'push.channel.serverchan': 'ServerChan',
+      'push.channel.pushplus': 'PushPlus',
+      'push.channel.telegram': 'Telegram',
+      'push.feishuSecret': 'Feishu signing secret (optional)',
+      'push.barkEndpoint': 'Bark endpoint',
+      'push.barkKey': 'Bark key',
+      'push.serverKey': 'ServerChan SendKey',
+      'push.pushplusToken': 'PushPlus token',
+      'push.botToken': 'Bot token',
+      'push.chatId': 'Chat ID',
+      'push.savedKeep': 'Saved; leave blank to keep',
+      'push.verified': 'Verified',
+      'push.notTested': 'Saved, not tested',
+      'push.notConfigured': 'Not configured',
+      'push.statusTitle': 'Channel status',
+      'push.verifiedList': 'Verified channels',
+      'push.savedList': 'Saved channels',
+      'push.verifiedAt': 'Verified at',
+      'push.lastError': 'Last test failed',
+      'push.needTest': 'A channel must pass a test before scheduled tasks can use it.',
+      'push.hint.dingtalk': 'DingTalk group robot webhook; the signing secret is applied automatically.',
+      'push.hint.wecom': 'WeCom group robot webhook URL.',
+      'push.hint.feishu': 'Feishu custom bot webhook; fill the secret when signing is enabled.',
+      'push.hint.bark': 'Bark endpoint and key, e.g. https://api.day.app/your-key.',
+      'push.hint.serverchan': 'ServerChan SendKey.',
+      'push.hint.pushplus': 'PushPlus token; messages are sent as markdown.',
+      'push.hint.telegram': 'Telegram bot token and the chat id that receives messages.',
+      'push.hint.webhook': 'Any HTTP endpoint; POSTs JSON {source,title,text,at}.',
+      'task.base': 'Basics',
+      'task.schedule': 'Trigger',
+      'task.scheduleMode': 'Mode',
+      'task.mode.cron': 'Cron expression',
+      'task.mode.interval': 'Interval',
+      'task.mode.times': 'Daily times',
+      'task.dayScope': 'Days',
+      'task.days.all': 'Every day',
+      'task.days.weekday': 'Weekdays',
+      'task.days.trading': 'Trading days',
+      'task.dayScopeHint': 'Trading days follow the CN/HK holiday calendars; any open market runs the task.',
+      'task.interval': 'Window',
+      'task.every': 'every',
+      'task.minutes': 'min',
+      'task.intervalHint': 'Fires every N minutes inside the window.',
+      'task.times': 'Times',
+      'task.timesHint': 'Comma separated HH:MM, e.g. 09:40,10:30,13:10,14:30,15:40.',
+      'task.timesRequired': 'Add at least one valid HH:MM time',
+      'task.everyRequired': 'Interval minutes must be greater than 0',
+      'task.ruleTemplate': 'Rule template',
+      'task.ruleTemplatePick': 'Pick a rule template…',
+      'task.ruleTemplateHint': 'Applying a template overwrites thresholds and key times.',
+      'task.llm': 'Model',
+      'task.provider': 'Provider',
+      'task.providerPick': 'Pick a provider…',
+      'task.model': 'Model',
+      'task.modelPick': 'Pick a model…',
+      'task.loading': 'Loading…',
+      'task.llmUnavailable': 'No LLM service is available in this environment',
+      'task.promptTemplate': 'Prompt template',
+      'task.promptCustom': 'Custom prompt',
+      'task.custom': 'custom',
+      'task.system': 'System prompt',
+      'task.systemHint': 'Leave blank to use the template system prompt.',
+      'task.prompt': 'User prompt',
+      'task.promptHint': 'Supports {{stocks}} {{indices}} {{breadth}} {{regime}} {{news}} {{memory}} and more.',
+      'task.promptVars': 'Placeholders: {{date}} {{weekday}} {{time}} {{regime}} {{indices}} {{breadth}} {{stocks}} {{news}} {{memory}}',
+      'task.tplSave': 'Save as template',
+      'task.tplName': 'Template name',
+      'task.tplNameRequired': 'Template name is required',
+      'task.promptRequired': 'Prompt cannot be empty',
+      'task.tplSaved': 'Template saved',
+      'task.tplDeleted': 'Template deleted',
+      'task.tplDelete': 'Delete template',
+      'task.savedFromTask': 'Saved from the task editor',
+      'task.notifyChannel': 'Notify channel',
+      'task.notifyFollow': 'Follow the global push setting',
+      'task.notifyHint': 'Only verified channels are listed; "Follow" uses the global channel.',
+      'task.channelUnverified': 'This channel has not passed a test yet. Test it in Settings first.',
+      'task.pickVerified': 'Pick a verified channel',
+      'task.globalUnverified': 'Global channel is not verified',
+      'task.fileHint': 'File output writes both a markdown and a dark HTML report.',
+      'task.pipeline': 'Pipeline',
+      'task.pipelineHint': 'Runs the fixed collect → analyze → render stages; rule hits override actions.',
+      'task.collect': 'Collect',
+      'task.auto': 'auto',
+      'task.autoBlocks': 'Auto-added',
+      'task.baseData': 'Base data',
+      'task.depsHint': 'Blocks required by the selected rules and prompt are enabled automatically.',
+      'task.analyze': 'Analyze',
+      'task.analyzeMode.rule': 'Rules only',
+      'task.analyzeMode.agent': 'Agent only',
+      'task.analyzeMode.both': 'Rules + agent',
+      'task.analyzeHint': 'The agent only reasons over collected data; it never fetches its own.',
+      'task.ruleSet': 'Rule set',
+      'task.agent': 'Agent',
+      'task.outputTemplate': 'Output template',
+      'task.htmlOutput': 'Also write an HTML report',
+      'task.templateFollow': 'Follow main template',
+      'task.outputTemplateHint': 'Optionally give each output its own template; empty follows the main template.',
+      'task.outputTemplatePick': 'Template for this output',
+      'task.nameHint': 'Used in push titles and report file names.',
+      'catalog.rules': 'Rule sets',
+      'catalog.agents': 'Agents',
+      'catalog.outputs': 'Output templates',
+      'catalog.new': 'New',
+      'catalog.empty': 'Nothing yet — create one or use AI generate',
+      'catalog.builtin': 'built-in',
+      'catalog.custom': 'copy',
+      'catalog.aiGen': 'AI generate',
+      'catalog.aiHint': 'Describe what you need; the model drafts it and you can edit before saving.',
+      'catalog.aiPlaceholder': 'e.g. Only Hong Kong names; alert when price breaks MA20 or volume doubles; keep it short',
+      'catalog.generate': 'Generate draft',
+      'catalog.generating': 'Generating…',
+      'catalog.aiDone': 'Draft generated — review and save',
+      'catalog.save': 'Save',
+      'catalog.saving': 'Saving…',
+      'catalog.cancel': 'Cancel',
+      'catalog.delete': 'Delete',
+      'catalog.confirmDelete': 'Delete this item?',
+      'catalog.confirm': 'Confirm',
+      'catalog.test': 'Test',
+      'catalog.preview': 'Preview',
+      'catalog.testResult': 'Test result',
+      'catalog.saved': 'Saved',
+      'catalog.deleted': 'Deleted',
+      'catalog.name': 'Name',
+      'catalog.nameRequired': 'Name is required',
+      'catalog.desc': 'Description',
+      'catalog.enabled': 'Enabled',
+      'catalog.ruleData': 'Data',
+      'catalog.ruleDataHint': 'Blocks ticked here are collected automatically when a task uses this rule set.',
+      'catalog.promptData': 'Data implied by this prompt',
+      'catalog.up': 'Move up',
+      'catalog.down': 'Move down',
+      'catalog.remove': 'Remove',
+      'catalog.addRule': 'Add rule',
+      'catalog.provider': 'Provider',
+      'catalog.model': 'Model',
+      'catalog.temp': 'Temperature',
+      'catalog.maxTokens': 'Max tokens',
+      'catalog.system': 'System prompt',
+      'catalog.prompt': 'User prompt',
+      'catalog.vars': 'Variables',
+      'catalog.format': 'Format',
+      'catalog.text': 'Plain text',
+      'catalog.sections': 'Sections',
+      'catalog.stocks': 'Stocks',
+      'tab.watchlist': 'Watchlist',
+      'tab.rules': 'Rules',
+      'tab.agents': 'Agents',
+      'tab.outputs': 'Output',
+      'tab.tasks': 'Tasks',
+      'tab.anomaly': 'Alerts',
+      'tab.review': 'Review',
+      'tab.settings': 'Settings',
+      'task.title': 'Scheduled tasks',
+      'task.new': 'New task',
+      'task.edit': 'Edit',
+      'task.delete': 'Delete',
+      'task.confirmDelete': 'Confirm',
+      'task.run': 'Run',
+      'task.running': 'Running…',
+      'task.enabled': 'Enabled',
+      'task.disabled': 'Disabled',
+      'task.next': 'Next',
+      'task.never': 'Not scheduled',
+      'task.noTasks': 'No tasks yet — create one',
+      'task.name': 'Name',
+      'task.type': 'Type',
+      'task.cron': 'Cron',
+      'task.cronHint': 'Five fields, local time',
+      'task.params': 'Parameters',
+      'task.outputs': 'Outputs',
+      'task.output.panel': 'Panel',
+      'task.output.push': 'Push',
+      'task.output.file': 'File',
+      'task.output.webhook': 'Webhook',
+      'task.webhookUrl': 'Task webhook URL',
+      'task.result': 'Result',
+      'task.viewReport': 'View report',
+      'task.noReport': 'No report yet',
+      'task.runOk': 'OK',
+      'task.runFail': 'Failed',
+      'task.history': 'History',
+      'task.back': 'Back',
+      'task.allHistory': 'All history',
+      'report.open': 'Report center',
+      'report.title': 'Report center',
+      'report.subtitle': 'Pick a run on the left; read, review and compare on the right',
+      'report.close': 'Close',
+      'report.empty': 'No runs yet',
+      'report.pick': 'Pick a run on the left',
+      'report.loading': 'Loading…',
+      'report.error': 'This run cannot be reviewed yet',
+      'report.noDecisions': 'No stock decisions found in this report',
+      'report.noSuggestions': 'No optimisation hints yet',
+      'audit.score': 'Audit score',
+      'audit.grade': 'Grade',
+      'audit.pending': 'Pending',
+      'audit.coverage': 'Judged',
+      'audit.graded': 'Scored runs',
+      'audit.optimize': 'Optimise prompt',
+      'audit.loading': 'Building diff…',
+      'audit.undo': 'Undo this change',
+      'audit.applied': 'Applied — undo available',
+      'audit.undone': 'Last change undone',
+      'audit.proposal': 'Prompt diff',
+      'audit.unsupported': 'No suggestion available',
+      'audit.confirm': 'Apply',
+      'audit.cancel': 'Cancel',
+      'audit.appendOnly': 'Appends audit rules only; nothing is removed. Applies immediately.',
+      'report.decisions': 'Stock judgements',
+      'report.price': 'Entry',
+      'report.action': 'Action',
+      'report.task': 'Task',
+      'report.judged': 'Judged',
+      'report.pending': 'Pending',
+      'report.avgExcess': 'Avg excess',
+      'report.dimension.direction': 'Direction',
+      'report.dimension.stock': 'Beat benchmark',
+      'report.dimension.market': 'Market call',
+      'report.call.up': 'Bullish',
+      'report.call.down': 'Bearish',
+      'report.call.none': 'No call',
+      'report.byAction': 'By action',
+      'report.byTask': 'By task',
+      'report.suggestions': 'Optimisation hints',
+      'report.statsTitle': 'History stats',
+      'report.refresh': 'Recompute',
+      'report.runs': 'reports',
+      'report.daysUnit': 'days',
+      'report.allTasks': 'All tasks',
+      'report.tab.report': 'Report',
+      'report.tab.review': 'Review',
+      'report.tab.stats': 'Stats',
+      'task.historyTitle': 'Run history',
+      'task.historyEmpty': 'No runs yet',
+      'task.runDetail': 'Run detail',
+      'task.output': 'Full output',
+      'task.trigger': 'Trigger',
+      'task.duration': 'Duration',
+      'task.status.ok': 'OK',
+      'task.status.quiet': 'Quiet',
+      'task.status.error': 'Failed',
+      'task.trigger.manual': 'Manual',
+      'task.trigger.key': 'Key slot',
+      'task.trigger.jump': 'Threshold',
+      'task.trigger.quiet': 'Quiet',
+      'task.trigger.scheduled': 'Scheduled',
+      'anomaly.title': 'Anomaly monitor',
+      'anomaly.enabled': 'Enable monitor',
+      'anomaly.jump': 'Jump threshold (pp)',
+      'anomaly.volume': 'Volume ratio threshold',
+      'anomaly.cooldown': 'Cooldown (min)',
+      'anomaly.push': 'Push on anomaly',
+      'anomaly.market': 'Include market moves',
+      'anomaly.check': 'Check now',
+      'anomaly.checking': 'Checking…',
+      'anomaly.clear': 'Clear alerts',
+      'anomaly.confirmClear': 'Confirm clear',
+      'anomaly.empty': 'No alerts yet',
+      'anomaly.found': 'Found',
+      'anomaly.none': 'No new anomaly',
+      'anomaly.settings': 'Settings',
+      'anomaly.countSuffix': '',
+      'anomaly.cleared': 'Alerts cleared',
+      'anomaly.rulesHint':
+        'Limit up/down alerts follow the seal state: one alert while it stays sealed, one when it opens and one more when it re-seals. Volume and 20-day high/low alert once per day. Jumps and market moves keep the cooldown.',
+      'review.title': 'Review',
+      'review.days': 'Lookback',
+      'review.judged': 'Samples',
+      'review.rate': 'Hit rate',
+      'review.avgExcess': 'Avg excess',
+      'review.actions': 'By action',
+      'review.records': 'Records',
+      'review.empty': 'Not enough history yet',
+      'review.loading': 'Calculating…',
+      'review.refresh': 'Refresh',
+      'review.pending': 'Pending',
+      'review.excess': 'Excess',
+      'app.scanNow': 'Scan now',
+      'app.refresh': 'Refresh',
+      'app.add': 'Add symbol',
+      'app.cancel': 'Cancel',
+      'app.settings': 'Scan settings',
+      'app.save': 'Save',
+      'app.saving': 'Saving…',
+      'app.remove': 'Remove',
+      'app.confirmRemove': 'Confirm',
+      'app.disclaimer': 'Quotes come from public Eastmoney endpoints. Rule-based hints are for research only, not investment advice.',
+      'market.title': 'Market',
+      'market.regime.strong': 'Strong',
+      'market.regime.up': 'Firm',
+      'market.regime.flat': 'Range',
+      'market.regime.down': 'Soft',
+      'market.regime.weak': 'Weak',
+      'market.sentiment': 'Sentiment',
+      'market.leaders': 'Leading concepts',
+      'market.above': 'SSE above MA20',
+      'market.below': 'SSE below MA20',
+      'market.hkLabel': 'HK sentiment',
+      'market.hkAbove': 'HSTECH above MA20',
+      'market.hkBelow': 'HSTECH below MA20',
+      'market.auto': 'Auto',
+      'market.autoQuotes': 'Prices every 10 min on trading days',
+      'market.autoOff': 'Auto refresh off',
+      'market.lastRefresh': 'Last refresh',
+      'market.refreshQuotes': 'Refresh prices',
+      'market.refreshQuotesHint': 'Updates price and change only',
+      'market.refreshNews': 'Refresh news',
+      'market.refreshNewsHint': 'Refetch watchlist news',
+      'news.updated': 'Updated',
+      'news.never': 'Not yet',
+      'news.refresh': 'Refresh news',
+      'empty.title': 'No symbols yet',
+      'empty.desc': 'Enter a ticker or name to track quotes, related concepts, peers and news.',
+      'add.placeholder': 'Ticker or name, e.g. 600519 / Kweichow Moutai',
+      'add.submit': 'Add',
+      'add.adding': 'Adding…',
+      'add.notFound': 'No matching A-share found',
+      'list.title': 'Watchlist',
+      'list.empty': 'Watchlist is empty',
+      'detail.none': 'Select a symbol to see the suggestion',
+      'forecast.title': 'Forecast & key levels',
+      'forecast.chart': 'Intraday candles',
+      'forecast.chartHint': 'Red dashed = resistance, green dashed = support, grey = pivot; amber dashed = close of the hovered bar (latest price when idle), grey horizontal = cursor price.',
+      'forecast.chartLoading': 'Loading intraday bars…',
+      'forecast.chartEmpty': 'No intraday data',
+      'forecast.chartFailed': 'Failed to load intraday bars',
+      'forecast.chartLegend': 'resistance / support / pivot',
+      'forecast.bias.long': 'Bullish',
+      'forecast.bias.short': 'Bearish',
+      'forecast.bias.neutral': 'Neutral',
+      'forecast.atr': 'ATR',
+      'forecast.mustUp': 'Up 100',
+      'forecast.mustDown': 'Down -100',
+      'forecast.neutralPoint': 'Neutral 0',
+      'forecast.plan': 'Intraday plan',
+      'forecast.longTrigger': 'Long trigger',
+      'forecast.longTarget': 'Long target',
+      'forecast.shortTarget': 'Short target',
+      'forecast.stop': 'Stop',
+      'forecast.pivot': 'Pivot',
+      'forecast.levels': 'Key levels',
+      'forecast.near': 'Now',
+      'forecast.resistance': 'Resistance',
+      'forecast.support': 'Support',
+      'forecast.strong': 'Strong',
+      'forecast.medium': 'Medium',
+      'forecast.weak': 'Weak',
+      'forecast.horizon': 'Price forecast',
+      'forecast.days5': '5 sessions',
+      'forecast.days30': '30 sessions',
+      'forecast.range': 'Range',
+      'forecast.confidence.high': 'High confidence',
+      'forecast.confidence.medium': 'Medium confidence',
+      'forecast.confidence.low': 'Low confidence',
+      'forecast.reasons': 'Reasons',
+      'forecast.bull': 'Bullish',
+      'forecast.bear': 'Bearish',
+      'forecast.noReasons': 'No strong signal yet',
+      'forecast.scoreNote': 'Composite rule score: positive = bullish, negative = bearish. Quantitative reference only.',
+      'detail.advice': 'Suggestion',
+      'detail.reasons': 'Why',
+      'detail.risks': 'Risks',
+      'detail.technical': 'Technicals',
+      'detail.concepts': 'Related concepts',
+      'detail.peers': 'Peers',
+      'detail.news': 'News',
+      'detail.noNews': 'No news',
+      'detail.noPeers': 'No peer data',
+      'detail.noBoards': 'No concept data',
+      'detail.support': '20d support',
+      'detail.resistance': '20d resistance',
+      'detail.ma5': 'MA5',
+      'detail.ma10': 'MA10',
+      'detail.ma20': 'MA20',
+      'detail.ma60': 'MA60',
+      'detail.rsi': 'RSI(14)',
+      'detail.volRatio': 'Volume ratio',
+      'detail.fiveDay': '5d change',
+      'detail.twentyDay': '20d change',
+      'detail.position': 'Position',
+      'detail.score': 'Score',
+      'detail.confidence': 'Confidence',
+      'detail.industry': 'Industry',
+      'confidence.high': 'High',
+      'confidence.medium': 'Medium',
+      'confidence.low': 'Low',
+      'action.add': 'Add',
+      'action.hold': 'Hold',
+      'action.watch': 'Wait',
+      'action.trim': 'Trim',
+      'action.avoid': 'Avoid',
+      'news.pos': 'Positive',
+      'news.neg': 'Negative',
+      'news.neutral': 'Neutral',
+      'error.load': 'Failed to load data',
+      'error.retry': 'Retry',
+      'settings.cron': 'Cron expression',
+      'settings.cronHint': 'Five fields, local time, e.g. */10 9-15 * * 1-5',
+      'settings.auto': 'Enable scheduled scan',
+      'settings.news': 'Fetch stock news while scanning',
+      'settings.saved': 'Settings saved',
+      'settings.title': 'Settings',
+      'settings.subtitle': 'General · Push channels · Data sources',
+      'settings.general': 'General',
+      'settings.vision': 'Vision',
+      'settings.visionOk': 'Vision bridge available',
+      'settings.visionMissing': 'Vision bridge unavailable (modlens engine not configured)',
+      'settings.visionHint': 'Image import needs modlens; configure a Gemini or OpenAI-compatible vision model in the DSH plugin settings.',
+      'sources.hint': 'The fallback takes over when the primary fails; repeated failures trigger a short circuit breaker.',
+      'settings.invalid': 'Invalid cron expression',
+      'notice.added': 'Added, scanning…',
+      'notice.removed': 'Removed',
+      'notice.scanDone': 'Scan finished',
+      'notice.deepScanDone': 'Full refresh finished',
+      'notice.quotesRefreshed': 'Prices refreshed',
+      'notice.newsRefreshed': 'News refreshed',
+      'notice.newsRefreshedOne': 'Stock news refreshed',
+      'app.deepScan': 'Full refresh',
+      'app.deepScanHint': 'Clear K-line, board, peer and news caches, then scan again',
+      'app.latestRefresh': 'Refreshed',
+      'footer.updated': 'Updated',
+      'footer.stocks': 'quotes',
+      'nav.hint': 'Watchlist and suggestions',
+    }
+
+    const CSS = `
+.sw-root{position:relative;display:flex;flex-direction:column;height:100%;min-height:0;overflow:hidden;background:var(--dsw-alias-bg-base);color:var(--dsw-alias-label-primary);font-size:13px;line-height:1.5;--sw-up:var(--dsw-alias-state-error-primary);--sw-down:var(--dsw-alias-state-success-primary);--sw-warn:var(--dsw-alias-state-warn-primary);--sw-quiet:var(--dsw-alias-state-idle-primary)}
+.sw-root *{box-sizing:border-box}
+.sw-head{display:flex;align-items:center;gap:12px;padding:14px 20px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;flex-wrap:wrap;background:var(--dsw-alias-bg-base)}
+.sw-mark{display:flex;align-items:center;justify-content:center;width:34px;height:34px;border-radius:10px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-brand-primary);flex:none}
+.sw-titles{display:flex;flex-direction:column;min-width:0}
+.sw-title{font-size:15px;font-weight:600;letter-spacing:.01em}
+.sw-sub{font-size:12px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-head-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex:none;flex-wrap:wrap;justify-content:flex-end}
+.sw-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;height:30px;padding:0 12px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-primary);font-size:13px;font-weight:500;cursor:pointer;transition:background .15s,border-color .15s,opacity .15s;white-space:nowrap}
+.sw-btn:hover{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-border-l2)}
+.sw-btn:disabled{opacity:.55;cursor:default}
+.sw-btn-primary{background:var(--dsw-alias-button-primary-fill);border-color:transparent;color:var(--dsw-alias-label-primary-foreground)}
+.sw-btn-primary:hover{background:var(--dsw-alias-button-primary-hover);border-color:transparent}
+.sw-btn-ghost{background:transparent;border-color:transparent}
+.sw-btn-ghost:hover{background:var(--dsw-alias-bg-layer-2);border-color:var(--dsw-alias-border-l1)}
+.sw-btn-sm{height:26px;padding:0 9px;font-size:12px;border-radius:7px}
+.sw-icon-btn{width:30px;padding:0;flex:none}
+.sw-market{display:flex;flex-wrap:wrap;align-items:stretch;gap:0;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);flex:none}
+.sw-mkt{display:flex;flex-direction:column;gap:1px;padding:9px 18px;border-right:1px solid var(--dsw-alias-border-l1);min-width:132px}
+.sw-mkt:last-child{border-right:none}
+.sw-mkt-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sw-mkt-value{display:flex;align-items:baseline;gap:6px;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums;white-space:nowrap}
+.sw-mkt-note{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sw-mkt-control{min-width:0;gap:3px}
+.sw-mkt-control .sw-mkt-label{font-size:10px;letter-spacing:.04em;text-transform:uppercase}
+.sw-mkt-control .sw-mkt-note{white-space:normal}
+.sw-mkt-line{display:flex;align-items:baseline;justify-content:flex-start;gap:8px}
+.sw-mkt-actions{display:flex;gap:6px;margin-top:2px;flex-wrap:wrap}
+.sw-toast{position:absolute;left:50%;bottom:18px;transform:translateX(-50%);z-index:60;max-width:80%;padding:7px 14px;border-radius:999px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);box-shadow:0 10px 30px rgba(0,0,0,.25);font-size:12px;color:var(--dsw-alias-label-primary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;pointer-events:none}
+.sw-body{display:grid;grid-template-columns:312px minmax(0,1fr);flex:1;min-height:0;overflow:hidden}
+.sw-col{display:flex;flex-direction:column;min-height:0;overflow:hidden}
+.sw-col-left{border-right:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-base)}
+.sw-col-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin}
+.sw-list-head{display:flex;align-items:center;justify-content:space-between;padding:12px 16px 6px}
+.sw-list-title{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--dsw-alias-label-secondary)}
+.sw-addbox{padding:0 12px 10px;position:relative}
+.sw-field{display:flex;gap:6px}
+.sw-input{flex:1;min-width:0;height:30px;padding:0 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-size:13px;outline:none;transition:border-color .15s}
+.sw-input:focus{border-color:var(--dsw-alias-brand-primary)}
+.sw-input::placeholder{color:var(--dsw-alias-label-secondary)}
+.sw-suggest{position:absolute;left:12px;right:12px;top:38px;z-index:40;background:var(--dsw-alias-bg-overlay);border:1px solid var(--dsw-alias-border-l2);border-radius:10px;overflow:hidden}
+.sw-suggest-item{display:flex;align-items:center;gap:8px;padding:8px 10px;cursor:pointer;font-size:13px}
+.sw-suggest-item:hover,.sw-suggest-item[data-active='true']{background:var(--dsw-alias-bg-layer-2)}
+.sw-suggest-code{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;margin-left:auto}
+.sw-suggest-empty{padding:10px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.sw-row{display:flex;flex-direction:column;align-items:stretch;gap:3px;padding:8px 36px 8px 16px;cursor:pointer;border-left:2px solid transparent;position:relative}
+.sw-row:hover{background:var(--dsw-alias-bg-layer-1)}
+.sw-row[data-active='true']{background:var(--dsw-alias-bg-layer-2);border-left-color:var(--dsw-alias-brand-primary)}
+.sw-row-top{display:flex;align-items:center;justify-content:space-between;gap:10px;min-width:0}
+.sw-row-main{display:flex;flex-direction:column;gap:1px;min-width:0;flex:1}
+.sw-row-name{flex:1;min-width:0;font-size:13px;font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-row-code{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;letter-spacing:.02em}
+.sw-row-code-line{display:flex;align-items:center;gap:6px;min-width:0}
+.sw-row-num-inline{display:flex;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums;flex:none}
+.sw-row-bottom{display:flex;align-items:center;justify-content:space-between;gap:6px;min-width:0}
+.sw-row-advice{display:flex;align-items:center;gap:6px;min-width:0;justify-content:flex-end}
+.sw-row-advice .sw-pill{cursor:default}
+.sw-row-advice-text{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap;overflow:hidden;text-overflow:ellipsis;max-width:190px}
+.sw-row-price{font-size:13px;font-weight:600}
+.sw-row-pct{font-size:11px}
+.sw-row-remove{position:absolute;right:6px;top:50%;transform:translateY(-50%);opacity:0;transition:opacity .15s}
+.sw-row:hover .sw-row-remove{opacity:1}
+.sw-pill{display:inline-flex;align-items:center;justify-content:center;padding:0 7px;height:18px;border-radius:6px;font-size:11px;font-weight:600;white-space:nowrap;color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.sw-pill-up{color:var(--sw-up);background:color-mix(in srgb,var(--sw-up) 14%,transparent)}
+.sw-pill-down{color:var(--sw-down);background:color-mix(in srgb,var(--sw-down) 14%,transparent)}
+.sw-pill-warn{color:var(--sw-warn);background:color-mix(in srgb,var(--sw-warn) 16%,transparent)}
+.sw-pill-quiet{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.sw-up{color:var(--sw-up)}
+.sw-down{color:var(--sw-down)}
+.sw-flat{color:var(--dsw-alias-label-secondary)}
+.sw-empty{padding:28px 18px;text-align:center;color:var(--dsw-alias-label-secondary);font-size:12px;display:flex;flex-direction:column;gap:6px;align-items:center}
+.sw-settings{border-top:1px solid var(--dsw-alias-border-l1);padding:12px 14px;display:flex;flex-direction:column;gap:9px;background:var(--dsw-alias-bg-layer-1);flex:none;max-height:56vh;overflow-y:auto}
+.sw-settings-row{display:flex;flex-direction:column;gap:4px}
+.sw-settings-label{font-size:11px;font-weight:600;letter-spacing:.04em;color:var(--dsw-alias-label-secondary)}
+.sw-check{display:flex;align-items:center;gap:8px;font-size:12px;cursor:pointer;user-select:none}
+.sw-check input{accent-color:var(--dsw-alias-brand-primary);width:14px;height:14px;cursor:pointer}
+.sw-source-row{display:flex;align-items:center;gap:8px;font-size:12px}
+.sw-source-row .sw-check{flex:1;min-width:0}
+.sw-source-row .sw-hint{flex:none;max-width:130px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-divider{height:1px;background:var(--dsw-alias-border-l1);margin:2px 0}
+.sw-import{display:flex;flex-direction:column;gap:14px;padding:18px 20px 28px;flex:1;min-height:0;overflow-y:auto}
+.sw-import-head{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+.sw-tabs{display:flex;gap:3px;background:var(--dsw-alias-bg-layer-2);padding:3px;border-radius:9px}
+.sw-tab{border:none;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;padding:4px 11px;border-radius:7px;cursor:pointer}
+.sw-tab[data-active='true']{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-weight:600}
+.sw-tabbar{display:flex;gap:2px;padding:0 16px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;overflow-x:auto;background:var(--dsw-alias-bg-base)}
+.sw-tabbtn{display:flex;align-items:center;gap:6px;border:none;border-bottom:2px solid transparent;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:13px;padding:9px 12px 7px;margin-bottom:-1px;cursor:pointer;white-space:nowrap}
+.sw-tabbtn:hover{color:var(--dsw-alias-label-primary)}
+.sw-tabbtn[data-active='true']{color:var(--dsw-alias-label-primary);border-bottom-color:var(--dsw-alias-brand-primary);font-weight:600}
+.sw-tab-badge{min-width:16px;height:16px;border-radius:8px;background:var(--sw-up);color:#fff;font-size:10px;line-height:16px;text-align:center;padding:0 4px;font-variant-numeric:tabular-nums}
+.sw-tab-body{display:flex;flex-direction:column;flex:1;min-height:0;overflow:hidden}
+.sw-toolbar{display:flex;align-items:center;gap:10px;padding:8px 16px;border-bottom:1px solid var(--dsw-alias-border-l1);flex:none;flex-wrap:wrap;background:var(--dsw-alias-bg-base)}
+.sw-toolbar-status{display:flex;align-items:center;gap:10px;min-width:0;flex:1}
+.sw-toolbar-actions{margin-left:auto;display:flex;align-items:center;gap:8px;flex-wrap:wrap;justify-content:flex-end}
+.sw-textarea{width:100%;min-height:150px;resize:vertical;padding:10px 12px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font:inherit;font-size:13px;outline:none}
+.sw-textarea:focus{border-color:var(--dsw-alias-brand-primary)}
+.sw-drop{display:flex;flex-direction:column;align-items:center;justify-content:center;gap:8px;min-height:150px;border:1px dashed var(--dsw-alias-border-l2);border-radius:10px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary);font-size:12px;cursor:pointer;text-align:center;padding:16px}
+.sw-drop[data-active='true']{border-color:var(--dsw-alias-brand-primary);color:var(--dsw-alias-label-primary)}
+.sw-preview{display:flex;flex-direction:column;gap:6px}
+.sw-preview-row{display:flex;align-items:center;gap:10px;padding:7px 10px;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-1);font-size:12px}
+.sw-preview-name{flex:1;min-width:0;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-preview-code{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.sw-import-foot{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-task{display:flex;gap:12px;align-items:flex-start;justify-content:space-between;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px;flex-wrap:wrap}
+.sw-task-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.sw-task-name{font-size:13px;font-weight:600}
+.sw-task-actions{display:flex;gap:6px;flex-wrap:wrap}
+.sw-run-card{display:flex;flex-direction:column;gap:6px}
+.sw-run-row{display:flex;align-items:flex-start;gap:10px;width:100%;text-align:left;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);cursor:pointer;font:inherit;color:inherit}
+.sw-run-row:hover{border-color:var(--dsw-alias-border-l2);background:var(--dsw-alias-interactive-bg-hover)}
+.sw-run-status{flex:none;font-size:11px;line-height:18px;padding:0 8px;border-radius:9px;font-weight:600;background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-secondary)}
+.sw-run-status[data-status='ok']{background:var(--dsw-alias-state-success-tertiary);color:var(--dsw-alias-state-success-primary)}
+.sw-run-status[data-status='quiet']{background:var(--dsw-alias-bg-layer-2);color:var(--dsw-alias-label-tertiary)}
+.sw-run-status[data-status='error']{background:color-mix(in srgb,var(--dsw-alias-state-error-primary) 14%,transparent);color:var(--dsw-alias-state-error-primary)}
+.sw-run-meta{flex:1;min-width:0;display:flex;flex-direction:column;gap:2px}
+.sw-run-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.sw-run-sub{font-size:11.5px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-run-pre{margin:0;padding:10px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);font-size:12px;line-height:1.65;white-space:pre-wrap;word-break:break-word;max-height:420px;overflow:auto;font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.sw-run-detail{display:flex;flex-direction:column;gap:6px}
+.sw-sheet{position:absolute;inset:0;z-index:40;display:flex;flex-direction:column;background:var(--dsw-alias-bg-base);border:1px solid var(--dsw-alias-border-l1);border-radius:12px;box-shadow:0 24px 70px rgba(0,0,0,.35);overflow:hidden}
+.sw-sheet-head{display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-sheet-title{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sw-sheet-title b{font-size:14px;font-weight:650;color:var(--dsw-alias-label-primary)}
+.sw-sheet-title span{font-size:11.5px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-sheet-tools{display:flex;align-items:center;gap:8px;margin-left:auto}
+.sw-sheet-body{flex:1;min-height:0;display:flex}
+.sw-sheet-list{width:290px;flex:none;border-right:1px solid var(--dsw-alias-border-l1);overflow-y:auto;padding:8px;display:flex;flex-direction:column;gap:6px;background:var(--dsw-alias-bg-layer-1)}
+.sw-sheet-row{appearance:none;border:1px solid transparent;background:transparent;color:inherit;text-align:left;font:inherit;display:flex;flex-direction:column;gap:3px;padding:8px 9px;border-radius:8px;cursor:pointer}
+.sw-sheet-row:hover{background:var(--dsw-alias-interactive-bg-hover)}
+.sw-sheet-row[data-active='true']{background:var(--dsw-alias-bg-layer-1);border-color:var(--dsw-alias-brand-primary)}
+.sw-sheet-row-time{font-size:11px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.sw-sheet-row-title{font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-sheet-row-sub{font-size:11px;color:var(--dsw-alias-label-secondary);display:flex;align-items:center;gap:6px}
+.sw-sheet-row-sum{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-dot[data-status='quiet']{background:var(--sw-warn)}
+.sw-dot[data-status='error']{background:var(--dsw-alias-state-error-primary)}
+.sw-dot[data-status='ok']{background:var(--dsw-alias-state-success-primary)}
+.sw-sheet-main{flex:1;min-width:0;display:flex;flex-direction:column;overflow:hidden}
+.sw-sheet-tabs{display:flex;gap:2px;padding:0 10px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-sheet-tab{padding:9px 12px;border-radius:0;margin-bottom:-1px}
+.sw-report{flex:1;min-height:0;overflow-y:auto;padding:14px;display:flex;flex-direction:column;gap:12px}
+.sw-report-meta{display:flex;flex-direction:column;gap:3px}
+.sw-report-meta b{font-size:13.5px;color:var(--dsw-alias-label-primary)}
+.sw-report-meta span{font-size:11.5px;color:var(--dsw-alias-label-tertiary);display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-stat-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:8px}
+.sw-stat-card{display:flex;flex-direction:column;gap:2px;padding:10px 11px;border-radius:9px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-stat-label{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.sw-stat-value{font-size:19px;font-weight:650;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.sw-stat-detail{font-size:11px;color:var(--dsw-alias-label-secondary)}
+.sw-sub-title{margin:2px 0 0;font-size:12.5px;font-weight:600;color:var(--dsw-alias-label-primary)}
+.sw-dec-head{display:grid;grid-template-columns:minmax(0,1.4fr) 64px 80px repeat(3,minmax(0,1fr));gap:6px;padding:0 8px;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.sw-dec-row{display:grid;grid-template-columns:minmax(0,1.4fr) 64px 80px repeat(3,minmax(0,1fr));gap:6px;align-items:center;padding:7px 8px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-dec-name{display:flex;flex-direction:column;min-width:0}
+.sw-dec-name b{font-size:12.5px;font-weight:600;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-dec-name span{font-size:10.5px;color:var(--dsw-alias-label-tertiary);font-family:ui-monospace,SFMono-Regular,Consolas,monospace}
+.sw-dec-action{font-size:11.5px;font-weight:600;text-align:center;padding:2px 4px;border-radius:6px;background:var(--dsw-alias-bg-layer-2)}
+.sw-dec-action[data-action='add'],.sw-dec-action[data-action='hold']{color:var(--sw-up)}
+.sw-dec-action[data-action='trim'],.sw-dec-action[data-action='avoid']{color:var(--sw-down)}
+.sw-dec-price{display:flex;flex-direction:column;font-size:10.5px;color:var(--dsw-alias-label-tertiary)}
+.sw-dec-price b{font-size:12px;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.sw-dec-wins{display:contents}
+.sw-win{display:flex;flex-direction:column;font-size:11.5px;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-secondary);padding:3px 5px;border-radius:6px;background:var(--dsw-alias-bg-layer-2)}
+.sw-win em{font-style:normal;font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-win-hit{color:var(--sw-up);background:color-mix(in srgb,var(--sw-up) 10%,transparent)}
+.sw-win-miss{color:var(--sw-down);background:color-mix(in srgb,var(--sw-down) 10%,transparent)}
+.sw-win-none{color:var(--dsw-alias-label-tertiary)}
+.sw-table{display:flex;flex-direction:column;gap:2px;font-size:11.5px}
+.sw-table-row{display:grid;grid-template-columns:minmax(0,1.4fr) repeat(4,minmax(0,1fr));gap:6px;padding:5px 8px;border-radius:6px;font-variant-numeric:tabular-nums}
+.sw-table-row:nth-child(even){background:var(--dsw-alias-bg-layer-2)}
+.sw-table-head{color:var(--dsw-alias-label-tertiary);font-size:11px;background:transparent!important}
+.sw-sugg{padding:9px 11px;border-radius:9px;border:1px solid var(--dsw-alias-border-l1);border-left:3px solid var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-1);display:flex;flex-direction:column;gap:3px}
+.sw-sugg[data-level='prompt']{border-left-color:var(--sw-warn)}
+.sw-sugg[data-level='data']{border-left-color:var(--dsw-alias-label-tertiary)}
+.sw-sugg b{font-size:12.5px;color:var(--dsw-alias-label-primary)}
+.sw-sugg p{margin:0;font-size:11.5px;line-height:1.6;color:var(--dsw-alias-label-secondary)}
+.sw-audit{display:flex;gap:12px;align-items:stretch;padding:10px 11px;border-radius:10px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-audit-score{display:flex;flex-direction:column;align-items:center;justify-content:center;min-width:64px;padding:4px 8px;border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.sw-audit-score b{font-size:24px;line-height:1.1;font-weight:700;font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-primary)}
+.sw-audit-score span{font-size:10.5px;color:var(--dsw-alias-label-tertiary)}
+.sw-audit[data-grade='A'] .sw-audit-score b{color:var(--dsw-alias-state-success-primary)}
+.sw-audit[data-grade='D'] .sw-audit-score b{color:var(--dsw-alias-state-error-primary)}
+.sw-audit-body{flex:1;min-width:0;display:flex;flex-direction:column;gap:6px}
+.sw-audit-title{display:flex;flex-direction:column;gap:2px}
+.sw-audit-title b{font-size:12.5px;color:var(--dsw-alias-label-primary)}
+.sw-audit-title span{font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.sw-audit-actions{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-audit-ok{font-size:11.5px;color:var(--dsw-alias-state-success-primary)}
+.sw-proposal{position:absolute;inset:0;z-index:60;display:flex;align-items:center;justify-content:center;padding:20px;background:var(--dsw-alias-bg-mask-1)}
+.sw-proposal-card{width:min(720px,100%);max-height:100%;min-height:0;display:flex;flex-direction:column;border-radius:12px;border:1px solid var(--dsw-alias-border-l2);background:var(--dsw-alias-bg-base);box-shadow:0 24px 70px rgba(0,0,0,.35);overflow:hidden}
+.sw-proposal-head{flex:none;display:flex;align-items:center;gap:10px;padding:12px 14px;border-bottom:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-proposal-head>div{display:flex;flex-direction:column;gap:2px;min-width:0}
+.sw-proposal-head b{font-size:14px;font-weight:650;color:var(--dsw-alias-label-primary)}
+.sw-proposal-head span{font-size:11.5px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-proposal-head>button{margin-left:auto;flex:none}
+.sw-diff{flex:1;min-height:0;overflow:auto;padding:10px 0;font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px;line-height:1.7;background:var(--dsw-alias-bg-base)}
+.sw-diff-row{display:grid;grid-template-columns:16px minmax(0,1fr);gap:6px;padding:0 12px;white-space:pre-wrap;word-break:break-word}
+.sw-diff-mark{color:var(--dsw-alias-label-tertiary);user-select:none;text-align:center}
+.sw-diff-add{background:var(--dsw-alias-code-diff-added);color:var(--dsw-alias-label-primary)}
+.sw-diff-del{background:var(--dsw-alias-code-diff-deleted);color:var(--dsw-alias-label-secondary)}
+.sw-diff-add>.sw-diff-mark{color:var(--dsw-alias-file-diff-added-marker)}
+.sw-diff-del>.sw-diff-mark{color:var(--dsw-alias-file-diff-deleted-marker)}
+.sw-diff-same{color:var(--dsw-alias-label-secondary)}
+.sw-proposal-foot{flex:none;display:flex;align-items:center;gap:8px;padding:12px 14px;border-top:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1)}
+.sw-proposal-foot>span{flex:1;min-width:0;font-size:11.5px;color:var(--dsw-alias-label-tertiary)}
+.sw-proposal-hint{flex:1;min-height:0;overflow:auto;padding:18px 14px;font-size:12.5px;line-height:1.7;color:var(--dsw-alias-label-secondary)}
+
+.sw-catalog{display:flex;flex-direction:column;gap:12px;flex:1;min-height:0;overflow-y:auto;padding:2px}
+.sw-catalog-head{display:flex;align-items:center;gap:8px}
+.sw-catalog-title{font-size:15px;font-weight:600;margin-right:auto}
+.sw-catalog-body{display:flex;gap:12px;flex:1;min-height:0}
+.sw-catalog-list{width:250px;flex:none;display:flex;flex-direction:column;gap:6px;overflow-y:auto;max-height:62vh}
+.sw-catalog-item{display:flex;flex-direction:column;gap:2px;text-align:left;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:transparent;cursor:pointer;color:var(--dsw-alias-label-primary)}
+.sw-catalog-item[data-active='true']{border-color:var(--dsw-alias-brand-primary);background:var(--dsw-alias-bg-layer-1)}
+.sw-catalog-name{font-size:13px;font-weight:600}
+.sw-catalog-sub{font-size:11px;color:var(--dsw-alias-label-tertiary);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.sw-catalog-main{flex:1;min-width:0;display:flex;flex-direction:column;gap:10px;overflow-y:auto;max-height:62vh}
+.sw-catalog-editor{display:flex;flex-direction:column;gap:10px}
+.sw-rule-row{display:flex;align-items:center;gap:6px;flex-wrap:wrap;padding:6px 8px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px}
+.sw-rule-order{font-size:11px;color:var(--dsw-alias-label-tertiary);width:14px}
+.sw-rule-kind{max-width:150px}
+.sw-rule-field{display:flex;align-items:center;gap:4px;min-width:0}
+.sw-rule-field-label{font-size:11px;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sw-rule-value{width:78px}
+.sw-rule-desc{flex-basis:100%;padding-left:20px;font-size:11px;line-height:1.5;color:var(--dsw-alias-label-tertiary)}
+.sw-rule-data{flex-basis:100%;display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding-left:20px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.sw-check-sm{font-size:11px;gap:4px}
+.sw-check-sm input{width:12px;height:12px}
+.sw-var-list{display:flex;flex-wrap:wrap;gap:6px;margin-top:6px}
+.sw-var{font-size:11px;padding:3px 8px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);background:transparent;color:var(--dsw-alias-label-secondary);cursor:pointer}
+.sw-badge{font-size:10px;padding:1px 6px;border-radius:999px;border:1px solid var(--dsw-alias-border-l1);color:var(--dsw-alias-label-tertiary);align-self:flex-start}
+.sw-checks{display:flex;flex-wrap:wrap;gap:10px}
+.sw-note{font-size:12px;color:var(--dsw-alias-state-success-primary)}
+.sw-forecast .sw-fc-head{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-fc-bias{font-size:11px;padding:1px 6px;border-radius:10px;border:1px solid var(--dsw-alias-border-l2)}
+.sw-fc-bias[data-bias='long']{color:var(--sw-up);border-color:color-mix(in srgb,var(--sw-up) 45%,transparent)}
+.sw-fc-bias[data-bias='short']{color:var(--sw-down);border-color:color-mix(in srgb,var(--sw-down) 45%,transparent)}
+.sw-fc-atr{margin-left:auto;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+.sw-gauge{flex:1;min-width:0}
+.sw-gauge-track{position:relative;height:10px;border-radius:5px;background:linear-gradient(90deg,var(--sw-down) 0%,color-mix(in srgb,var(--sw-down) 22%,transparent) 48%,color-mix(in srgb,var(--sw-up) 22%,transparent) 52%,var(--sw-up) 100%)}
+.sw-gauge-mid{position:absolute;left:50%;top:-3px;bottom:-3px;width:1px;background:var(--dsw-alias-label-primary);opacity:.5}
+.sw-gauge-fill{position:absolute;top:0;bottom:0;background:var(--sw-up);border-radius:5px;transition:width .3s ease}
+.sw-gauge-fill[data-side='down']{right:50%;background:var(--sw-down)}
+.sw-gauge-fill[data-side='up']{left:50%}
+.sw-gauge-scale{display:flex;justify-content:space-between;font-size:10px;color:var(--dsw-alias-label-tertiary);margin-top:3px}
+.sw-gauge-value{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums;min-width:52px;text-align:right}
+.sw-gauge-value[data-side='up']{color:var(--sw-up)}
+.sw-gauge-value[data-side='down']{color:var(--sw-down)}
+.sw-fc-summary{margin-top:8px;font-size:12px;color:var(--dsw-alias-label-secondary);line-height:1.6}
+.sw-fc-block{margin-top:12px}
+.sw-fc-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(96px,1fr));gap:6px}
+.sw-fc-cell{display:flex;flex-direction:column;gap:2px;padding:6px 8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
+.sw-fc-cell-label{font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-fc-cell b{font-size:13px;font-variant-numeric:tabular-nums}
+.sw-fc-note{margin-top:6px;font-size:11px;color:var(--dsw-alias-label-tertiary);line-height:1.5}
+.sw-fc-level{display:flex;align-items:center;gap:6px;padding:4px 0;border-bottom:1px dashed var(--dsw-alias-border-l1);font-size:11px}
+.sw-fc-level:last-child{border-bottom:none}
+.sw-fc-level.is-nearest{background:color-mix(in srgb,var(--dsw-alias-brand-primary,#4c8dff) 20%,var(--dsw-alias-bg-layer-1,#12161f));border:1px solid color-mix(in srgb,var(--dsw-alias-brand-primary,#4c8dff) 62%,transparent);border-radius:8px;box-shadow:inset 3px 0 0 var(--dsw-alias-brand-primary,#4c8dff),0 4px 14px rgba(0,0,0,.35);padding:6px 8px 6px 9px;margin:0 -8px}
+.sw-fc-level.is-nearest b{color:var(--dsw-alias-brand-primary,#4c8dff);font-size:13px;font-weight:700}
+.sw-fc-near{display:inline-flex;align-items:center;justify-content:center;height:16px;padding:0 6px;border-radius:8px;background:var(--dsw-alias-brand-primary,#4c8dff);color:#fff;font-size:10px;font-weight:600;letter-spacing:.02em;flex:none}
+.sw-fc-level b{min-width:62px}
+.sw-fc-tag{font-size:10px;padding:0 5px;border-radius:8px;background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-secondary)}
+.sw-fc-tag[data-kind='resistance']{color:var(--sw-up)}
+.sw-fc-tag[data-kind='support']{color:var(--sw-down)}
+.sw-fc-dist{font-variant-numeric:tabular-nums;color:var(--dsw-alias-label-tertiary);min-width:48px}
+.sw-fc-action{color:var(--dsw-alias-label-secondary);line-height:1.4}
+.sw-fc-horizons{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:8px}
+.sw-fc-horizon{padding:8px;border-radius:6px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1)}
+.sw-fc-horizon-head{display:flex;justify-content:space-between;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.sw-fc-horizon-target b{font-size:18px;font-variant-numeric:tabular-nums}
+.sw-fc-horizon-range{font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-fc-horizon-foot{font-size:10px;color:var(--dsw-alias-label-secondary);margin-top:2px}
+.sw-fc-method{font-size:10px;color:var(--dsw-alias-label-tertiary);line-height:1.4;margin-top:4px}
+.sw-fc-reasons{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px}
+.sw-fc-reason-head{font-size:11px;font-weight:600;margin-bottom:4px}
+.sw-fc-reason{display:flex;flex-direction:column;gap:1px;padding:4px 0;font-size:11px;line-height:1.5}
+.sw-fc-reason b{font-weight:600}
+.sw-fc-reason span{color:var(--dsw-alias-label-secondary)}
+.sw-fc-empty{font-size:11px;color:var(--dsw-alias-label-tertiary);padding:4px 0}
+.sw-fc-score-note{margin-top:10px;font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-score-row{display:flex;align-items:flex-end;justify-content:flex-end;gap:14px}
+.sw-position{display:flex;flex-direction:column;align-items:flex-end;gap:2px;padding-bottom:8px}
+.sw-position-label{font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-position-value{font-size:15px;font-weight:600;color:var(--dsw-alias-label-primary);font-variant-numeric:tabular-nums}
+.sw-levels-list .sw-fc-level{flex-wrap:wrap;gap:4px 6px;align-items:baseline}
+.sw-levels-list .sw-fc-action{flex-basis:100%;font-size:11px}
+@media (max-width:1080px){.sw-levels-row{flex-direction:column}.sw-levels-list{width:100%;max-height:none}}
+.sw-levels-row{display:flex;gap:14px;align-items:flex-start}
+.sw-levels-chart{flex:1;min-width:0}
+.sw-levels-list{width:320px;flex:none;display:flex;flex-direction:column;gap:6px;max-height:300px;overflow:auto}
+.sw-chart-svg{cursor:crosshair}
+.sw-chart-cross line{stroke:var(--dsw-alias-label-tertiary);stroke-width:1;stroke-dasharray:3 3;pointer-events:none}
+.sw-chart-price-text{font-size:9px;fill:var(--sw-warn,#f0b429);font-variant-numeric:tabular-nums;pointer-events:none}
+.sw-chart-pill{fill:var(--dsw-alias-bg-layer-2,#1f2430);stroke:var(--dsw-alias-border-l1,#3b404d);stroke-width:1}
+.sw-chart-pill-text{font-size:9px;fill:var(--dsw-alias-label-primary,#f2f4f8);font-variant-numeric:tabular-nums;pointer-events:none}
+.sw-chart-hover-info{font-size:10px;fill:var(--dsw-alias-label-secondary,#c2c7d2);font-variant-numeric:tabular-nums;pointer-events:none}
+.sw-ring{display:flex;flex-direction:column;align-items:center;gap:2px}
+.sw-ring-svg{width:76px;height:76px}
+.sw-ring-track{fill:none;stroke:var(--dsw-alias-border-l2);stroke-width:7}
+.sw-ring-fill{fill:none;stroke-width:7;stroke-linecap:round;transition:stroke-dasharray .4s ease}
+.sw-ring-value{font-size:17px;font-weight:600;font-variant-numeric:tabular-nums}
+.sw-ring-label{font-size:10px;color:var(--dsw-alias-label-tertiary)}
+.sw-chart{margin-top:6px;border:1px solid var(--dsw-alias-border-l1);border-radius:8px;padding:6px 4px 2px;background:var(--dsw-alias-bg-layer-1)}
+.sw-chart-svg{display:block;width:100%;height:auto}
+.sw-chart-axis{font-size:9px;fill:var(--dsw-alias-label-tertiary)}
+.sw-chart-tag{font-size:9px;font-variant-numeric:tabular-nums}
+.sw-chart-tag-quiet{fill:var(--dsw-alias-label-tertiary)}
+.sw-chart-foot{display:flex;justify-content:space-between;gap:8px;font-size:10px;color:var(--dsw-alias-label-tertiary);padding:0 4px 4px}
+.sw-chart-src{color:var(--sw-warn)}
+.sw-chart-empty{padding:18px 0;text-align:center;font-size:11px;color:var(--dsw-alias-label-tertiary)}
+@media (max-width:820px){.sw-sheet-list{width:220px}.sw-stat-grid{grid-template-columns:1fr}.sw-dec-head,.sw-dec-row{grid-template-columns:minmax(0,1.2fr) 56px repeat(3,minmax(0,1fr))}}
+.sw-seg{display:inline-flex;gap:4px;padding:3px;border-radius:8px;background:var(--dsw-alias-bg-layer-2);border:1px solid var(--dsw-alias-border-l1);flex-wrap:wrap}
+.sw-seg-btn{appearance:none;border:0;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;padding:4px 10px;border-radius:6px;cursor:pointer}
+.sw-seg-btn[data-active='true']{background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);font-weight:600;box-shadow:0 1px 3px rgba(0,0,0,.12)}
+.sw-sched-line{display:flex;align-items:center;gap:6px;flex-wrap:wrap}
+.sw-input-sm{width:auto;min-width:78px;flex:none}
+.sw-mono{font-family:ui-monospace,SFMono-Regular,Consolas,monospace;font-size:12px}
+.sw-ta{width:100%;min-height:64px;resize:vertical;line-height:1.6;font-family:inherit}
+.sw-tabs-wrap{flex-wrap:wrap}
+.sw-dot{display:inline-block;width:6px;height:6px;border-radius:3px;background:var(--dsw-alias-state-success-primary);margin-left:6px;vertical-align:middle}
+.sw-select{appearance:none;padding-right:24px}
+.sw-settings-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+@media (max-width:900px){.sw-settings-grid{grid-template-columns:1fr}}
+.sw-bell{position:relative;display:inline-flex;align-items:center;justify-content:center}
+.sw-badge{position:absolute;top:-5px;right:-7px;min-width:14px;height:14px;border-radius:7px;background:var(--sw-up);color:#fff;font-size:9px;line-height:14px;text-align:center;padding:0 3px;font-variant-numeric:tabular-nums}
+.sw-alert{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--dsw-alias-border-l1);border-radius:9px;background:var(--dsw-alias-bg-layer-1);padding:8px 10px;font-size:12px;margin-bottom:6px}
+.sw-alert-time{color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums;white-space:nowrap}
+.sw-alert-main{display:flex;flex-direction:column;gap:2px;min-width:0;flex:1}
+.sw-review-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px}
+.sw-stat{display:flex;flex-direction:column;gap:2px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;background:var(--dsw-alias-bg-layer-1);padding:10px 12px}
+.sw-stat-label{font-size:11px;color:var(--dsw-alias-label-secondary);letter-spacing:.04em}
+.sw-stat-value{font-size:20px;font-weight:600;font-variant-numeric:tabular-nums}
+.sw-review-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap;padding:6px 0;border-bottom:1px dashed var(--dsw-alias-border-l1);font-size:12px}
+.sw-review-row:last-child{border-bottom:none}
+.sw-review-name{min-width:120px;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-review-ex{font-variant-numeric:tabular-nums;white-space:nowrap;margin-left:6px}
+.sw-scan-col{display:flex;flex-direction:column;align-items:stretch;gap:2px}
+.sw-scan-time{font-size:10px;line-height:1.2;color:var(--dsw-alias-label-secondary);text-align:center;white-space:nowrap;font-variant-numeric:tabular-nums}
+.sw-quick{display:flex;flex-direction:column;gap:8px;border:1px solid var(--dsw-alias-border-l1);border-radius:10px;padding:10px 12px;background:var(--dsw-alias-bg-layer-1)}
+.sw-quick .sw-addbox{padding:0}
+.sw-quick .sw-suggest{left:0;right:0}
+.sw-hint{font-size:11px;color:var(--dsw-alias-label-secondary);line-height:1.45}
+.sw-label-q{margin-left:3px;font-size:10px;color:var(--dsw-alias-label-secondary);opacity:.65}
+.sw-auto-tag{margin-left:4px;padding:0 4px;border-radius:4px;font-size:10px;line-height:14px;color:var(--dsw-alias-brand-primary);background:color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, transparent)}
+.sw-deps-hint{margin:-4px 0 2px}
+.sw-settings-label[title]{cursor:help}
+.sw-output-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap;margin:4px 0}
+.sw-output-line .sw-check{min-width:96px}
+.sw-status-card{display:flex;flex-direction:column;gap:5px;margin:6px 0 2px;padding:9px 11px;border:1px dashed var(--dsw-alias-border-l1);border-radius:8px;background:var(--dsw-alias-bg-layer-2)}
+.sw-status-line{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-status-card .sw-badge{align-self:center}
+.sw-badge[data-verified='true']{color:var(--dsw-alias-state-success-primary);border-color:var(--dsw-alias-state-success-primary)}
+.sw-badge[data-verified='false']{color:var(--dsw-alias-label-tertiary)}
+.sw-dot[data-state='verified']{background:var(--dsw-alias-state-success-primary)}
+.sw-detail{flex:1;min-height:0;overflow-y:auto;scrollbar-width:thin;padding:18px 20px 28px;display:flex;flex-direction:column;gap:14px}
+.sw-hero{display:flex;gap:20px;align-items:flex-start;border:1px solid var(--dsw-alias-border-l1);border-radius:12px;padding:16px 18px;background:var(--dsw-alias-bg-layer-1)}
+.sw-hero-main{display:flex;flex-direction:column;gap:8px;min-width:0;flex:1}
+.sw-hero-name{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
+.sw-name{font-size:18px;font-weight:600;letter-spacing:.01em}
+.sw-code{font-size:12px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.sw-price-line{display:flex;align-items:baseline;gap:10px;flex-wrap:wrap}
+.sw-price{font-size:30px;font-weight:600;letter-spacing:-.01em;font-variant-numeric:tabular-nums;line-height:1.1}
+.sw-change{font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.sw-summary{font-size:13px;color:var(--dsw-alias-label-secondary);line-height:1.55;max-width:62ch}
+.sw-hero-side{display:flex;flex-direction:column;align-items:flex-end;gap:8px;flex:none;min-width:168px}
+.sw-action{display:inline-flex;align-items:center;justify-content:center;height:30px;padding:0 14px;border-radius:8px;font-size:14px;font-weight:600}
+.sw-action-add{color:var(--sw-up);background:color-mix(in srgb,var(--sw-up) 14%,transparent)}
+.sw-action-hold{color:var(--sw-warn);background:color-mix(in srgb,var(--sw-warn) 16%,transparent)}
+.sw-action-watch{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.sw-action-trim{color:var(--sw-down);background:color-mix(in srgb,var(--sw-down) 14%,transparent)}
+.sw-action-avoid{color:var(--sw-down);background:color-mix(in srgb,var(--sw-down) 18%,transparent)}
+.sw-score-line{display:flex;align-items:baseline;gap:6px;font-variant-numeric:tabular-nums}
+.sw-score-num{font-size:22px;font-weight:600}
+.sw-score-label{font-size:11px;color:var(--dsw-alias-label-secondary);letter-spacing:.04em}
+.sw-meta-line{display:flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.sw-dots{display:inline-flex;gap:3px}
+.sw-dot{width:5px;height:5px;border-radius:50%;background:var(--dsw-alias-border-l2)}
+.sw-dot[data-on='true']{background:var(--dsw-alias-brand-primary)}
+.sw-cards{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:14px;align-items:start}
+.sw-card{border:1px solid var(--dsw-alias-border-l1);border-radius:12px;background:var(--dsw-alias-bg-layer-1);padding:14px 16px;min-width:0}
+.sw-card-wide{grid-column:1 / -1}
+.sw-card-title{font-size:11px;font-weight:600;letter-spacing:.08em;text-transform:uppercase;color:var(--dsw-alias-label-secondary);margin-bottom:10px}
+.sw-card-title-row{display:flex;align-items:center;gap:8px}
+.sw-card-title-row .sw-card-tools{margin-left:auto;display:flex;align-items:center;gap:6px}
+.sw-news-time{font-size:10.5px;font-weight:500;letter-spacing:0;text-transform:none;color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sw-reasons{display:flex;flex-direction:column;gap:7px}
+.sw-reason{display:flex;gap:8px;align-items:flex-start;font-size:12.5px;line-height:1.5}
+.sw-tick{width:14px;height:14px;flex:none;margin-top:2px;border-radius:50%;display:inline-flex;align-items:center;justify-content:center;font-size:9px;font-weight:700}
+.sw-tick-pos{color:var(--sw-up);background:color-mix(in srgb,var(--sw-up) 14%,transparent)}
+.sw-tick-neg{color:var(--sw-down);background:color-mix(in srgb,var(--sw-down) 14%,transparent)}
+.sw-tick-neutral{color:var(--dsw-alias-label-secondary);background:var(--dsw-alias-bg-layer-2)}
+.sw-metrics{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:7px 14px}
+.sw-metric{display:flex;align-items:baseline;justify-content:space-between;gap:8px;font-size:12px;padding:2px 0;border-bottom:1px dashed var(--dsw-alias-border-l1)}
+.sw-metric:last-child{border-bottom:none}
+.sw-metric-label{color:var(--dsw-alias-label-secondary);white-space:nowrap}
+.sw-metric-value{font-variant-numeric:tabular-nums;font-weight:600}
+.sw-chips{display:flex;flex-wrap:wrap;gap:6px}
+.sw-chip{display:inline-flex;align-items:center;gap:6px;padding:3px 8px;border-radius:7px;background:var(--dsw-alias-bg-layer-2);font-size:12px;white-space:nowrap}
+.sw-chip-tag{font-size:10px;color:var(--dsw-alias-label-secondary);letter-spacing:.04em}
+.sw-peers{display:flex;flex-direction:column;gap:0}
+.sw-peer{display:flex;align-items:center;gap:8px;padding:5px 0;font-size:12px;border-bottom:1px dashed var(--dsw-alias-border-l1)}
+.sw-peer:last-child{border-bottom:none}
+.sw-peer-name{min-width:0;flex:1;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.sw-peer-code{font-size:11px;color:var(--dsw-alias-label-secondary);font-variant-numeric:tabular-nums}
+.sw-peer-pct{font-variant-numeric:tabular-nums;font-weight:600;width:64px;text-align:right}
+.sw-news{display:flex;flex-direction:column;gap:8px}
+.sw-news-item{display:flex;flex-direction:column;gap:2px}
+.sw-news-title{font-size:12.5px;color:var(--dsw-alias-label-primary);text-decoration:none;line-height:1.45;display:block}
+.sw-news-title:hover{text-decoration:underline}
+.sw-news-meta{display:flex;align-items:center;gap:6px;font-size:11px;color:var(--dsw-alias-label-secondary)}
+.sw-footer{font-size:11px;color:var(--dsw-alias-label-secondary);padding-top:4px;display:flex;gap:10px;justify-content:space-between;flex-wrap:wrap}
+.sw-notice{display:inline-flex;align-items:center;gap:6px;font-size:12px;color:var(--dsw-alias-label-secondary)}
+.sw-error{display:flex;align-items:center;gap:10px;border:1px solid color-mix(in srgb,var(--sw-up) 35%,transparent);background:color-mix(in srgb,var(--sw-up) 8%,transparent);color:var(--dsw-alias-label-primary);border-radius:10px;padding:10px 12px;font-size:12px}
+.sw-skel{height:64px;border-radius:10px;background:var(--dsw-alias-bg-layer-1);border:1px solid var(--dsw-alias-border-l1);animation:sw-pulse 1.4s ease-in-out infinite}
+@keyframes sw-pulse{0%,100%{opacity:1}50%{opacity:.55}}
+.sw-spin{width:12px;height:12px;border-radius:50%;border:2px solid currentColor;border-right-color:transparent;animation:sw-rot .8s linear infinite;display:inline-block}
+@keyframes sw-rot{to{transform:rotate(360deg)}}
+@media (max-width:900px){.sw-body{grid-template-columns:1fr}.sw-col-left{border-right:none;border-bottom:1px solid var(--dsw-alias-border-l1);max-height:42vh}.sw-cards{grid-template-columns:1fr}.sw-hero{flex-direction:column;gap:12px}.sw-hero-side{align-items:flex-start;min-width:0}}
+`
+
+    const ACTIONS = ['add', 'hold', 'watch', 'trim', 'avoid']
+    const ACTION_CLASS = {
+      add: 'sw-pill-up',
+      hold: 'sw-pill-warn',
+      watch: 'sw-pill-quiet',
+      trim: 'sw-pill-down',
+      avoid: 'sw-pill-down',
+    }
+
+    function fmt(value, digits = 2) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
+      return Number(value).toFixed(digits)
+    }
+
+    /** Vendor feeds pad short A-share names with spaces; strip them for display. */
+    function displayName(value) {
+      return String(value || '').replace(/\s+/g, '')
+    }
+
+    function kindLabel(kind, t) {
+      if (kind === 'hk') return t('kind.hk')
+      if (kind === 'etf') return t('kind.etf')
+      return t('kind.astock')
+    }
+
+    function pct(value) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
+      const n = Number(value)
+      return `${n > 0 ? '+' : ''}${n.toFixed(2)}%`
+    }
+
+    function money(value) {
+      if (value === null || value === undefined || !Number.isFinite(Number(value))) return '—'
+      const n = Number(value)
+      if (Math.abs(n) >= 1e8) return `${(n / 1e8).toFixed(2)} 亿`
+      if (Math.abs(n) >= 1e4) return `${(n / 1e4).toFixed(2)} 万`
+      return n.toFixed(0)
+    }
+
+    function toneOf(value) {
+      const n = Number(value)
+      if (!Number.isFinite(n) || n === 0) return 'sw-flat'
+      return n > 0 ? 'sw-up' : 'sw-down'
+    }
+
+    async function api(path, body) {
+      const response = await fetch(`/stock-watch/api${path}`, {
+        method: body === undefined ? 'GET' : 'POST',
+        headers:
+          body === undefined
+            ? { 'x-stock-watch': '1' }
+            : { 'x-stock-watch': '1', 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+        cache: 'no-store',
+      })
+      let payload = null
+      try {
+        payload = await response.json()
+      } catch {
+        payload = null
+      }
+      if (!response.ok || !payload || payload.ok !== true) {
+        throw new Error((payload && payload.error) || `HTTP ${response.status}`)
+      }
+      return payload.data
+    }
+
+    function SidebarIcon(props) {
+      const size = props && props.size ? props.size : 18
+      return h(
+        'svg',
+        {
+          width: size,
+          height: size,
+          viewBox: '0 0 24 24',
+          fill: 'none',
+          stroke: 'currentColor',
+          strokeWidth: 1.7,
+          strokeLinecap: 'round',
+          strokeLinejoin: 'round',
+          'aria-hidden': true,
+          style: { display: 'block' },
+        },
+        h('path', { d: 'M3 20h18' }),
+        h('path', { d: 'M4 16l4.2-5.1 3.4 2.4L16.5 7' }),
+        h('path', { d: 'M16.5 7h3.2v3.2' }),
+        h('circle', { cx: 18.4, cy: 14.6, r: 2.6, opacity: 0.55 }),
+      )
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.effect(() => ctx.locale.register(NS, { zh: ZH, en: EN }), 'stock-watch: dictionaries')
+        const t = ctx.locale.bind(NS)
+
+        function useLocaleTick() {
+          const [, force] = useState(0)
+          useEffect(() => ctx.locale.subscribe(() => force((value) => value + 1)), [])
+        }
+
+        function Pill(props) {
+          return h('span', { className: `sw-pill ${props.className || ''}`, title: props.title }, props.children)
+        }
+
+        function ActionPill(props) {
+          const action = ACTIONS.includes(props.action) ? props.action : 'watch'
+          return h('span', { className: `sw-action sw-action-${action}` }, t(`action.${action}`))
+        }
+
+        function Metric(props) {
+          return h(
+            'div',
+            { className: 'sw-metric' },
+            h('span', { className: 'sw-metric-label' }, props.label),
+            h('span', { className: `sw-metric-value ${props.className || ''}` }, props.value),
+          )
+        }
+
+        function MarketStrip(props) {
+          const market = props.market
+          if (!market) {
+            return h(
+              'div',
+              { className: 'sw-market' },
+              h('div', { className: 'sw-mkt' }, h('span', { className: 'sw-mkt-label' }, t('market.title')), h('span', { className: 'sw-mkt-value' }, '—')),
+            )
+          }
+          const cells = []
+          for (const index of market.indices || []) {
+            cells.push(
+              h(
+                'div',
+                { className: 'sw-mkt', key: index.secid },
+                h('span', { className: 'sw-mkt-label' }, index.name),
+                h(
+                  'span',
+                  { className: 'sw-mkt-value' },
+                  h('span', { className: toneOf(index.changePct) }, fmt(index.price)),
+                  h('span', { className: `sw-mkt-note ${toneOf(index.changePct)}` }, pct(index.changePct)),
+                ),
+              ),
+            )
+          }
+          const leaders = (market.topBoards || []).slice(0, 2)
+          cells.push(
+            h(
+              'div',
+              { className: 'sw-mkt', key: 'sentiment' },
+              h('span', { className: 'sw-mkt-label' }, t('market.sentiment')),
+              h(
+                'span',
+                { className: 'sw-mkt-value' },
+                h('span', { className: market.score > 0 ? 'sw-up' : market.score < 0 ? 'sw-down' : 'sw-flat' }, t(`market.regime.${market.regime}`)),
+                h('span', { className: 'sw-mkt-note' }, `${market.score > 0 ? '+' : ''}${market.score}`),
+              ),
+              h('span', { className: 'sw-mkt-note' }, market.aboveMa20 === null ? '—' : t(market.aboveMa20 ? 'market.above' : 'market.below')),
+            ),
+          )
+          if (market.hk) {
+            cells.push(
+              h(
+                'div',
+                { className: 'sw-mkt', key: 'sentiment-hk' },
+                h('span', { className: 'sw-mkt-label' }, t('market.hkLabel')),
+                h(
+                  'span',
+                  { className: 'sw-mkt-value' },
+                  h(
+                    'span',
+                    { className: market.hk.score > 0 ? 'sw-up' : market.hk.score < 0 ? 'sw-down' : 'sw-flat' },
+                    t(`market.regime.${market.hk.regime}`),
+                  ),
+                  h('span', { className: 'sw-mkt-note' }, `${market.hk.score > 0 ? '+' : ''}${market.hk.score}`),
+                ),
+                h('span', { className: 'sw-mkt-note' }, market.hk.aboveMa20 === null ? '—' : t(market.hk.aboveMa20 ? 'market.hkAbove' : 'market.hkBelow')),
+              ),
+            )
+          }
+          const quoteTime = props.lastQuoteAt ? new Date(props.lastQuoteAt).toLocaleTimeString() : '—'
+          cells.push(
+            h(
+              'div',
+              { className: 'sw-mkt sw-mkt-control', key: 'refresh' },
+              h(
+                'span',
+                { className: 'sw-mkt-line' },
+                h('span', { className: 'sw-mkt-label' }, t('market.auto')),
+                h('span', { className: 'sw-mkt-note' }, props.autoQuotes === false ? t('market.autoOff') : t('market.autoQuotes')),
+              ),
+              h(
+                'span',
+                { className: 'sw-mkt-line' },
+                h('span', { className: 'sw-mkt-label' }, t('market.lastRefresh')),
+                h('span', { className: 'sw-mkt-note' }, quoteTime),
+              ),
+              h(
+                'span',
+                { className: 'sw-mkt-actions' },
+                h(
+                  'button',
+                  {
+                    className: 'sw-btn sw-btn-sm',
+                    type: 'button',
+                    disabled: props.quotesBusy,
+                    title: t('market.refreshQuotesHint'),
+                    onClick: props.onRefreshQuotes,
+                  },
+                  props.quotesBusy ? t('app.loading') : t('market.refreshQuotes'),
+                ),
+                h(
+                  'button',
+                  {
+                    className: 'sw-btn sw-btn-sm',
+                    type: 'button',
+                    disabled: props.newsBusy,
+                    title: t('market.refreshNewsHint'),
+                    onClick: props.onRefreshNews,
+                  },
+                  props.newsBusy ? t('app.loading') : t('market.refreshNews'),
+                ),
+              ),
+            ),
+          )
+          if (leaders.length) {
+            cells.push(
+              h(
+                'div',
+                { className: 'sw-mkt', key: 'leaders' },
+                h('span', { className: 'sw-mkt-label' }, t('market.leaders')),
+                ...leaders.map((board) =>
+                  h(
+                    'span',
+                    { className: 'sw-mkt-value', key: board.code },
+                    h('span', { style: { fontWeight: 500 } }, displayName(board.name)),
+                    h('span', { className: `sw-mkt-note ${toneOf(board.changePct)}` }, pct(board.changePct)),
+                  ),
+                ),
+              ),
+            )
+          }
+          return h('div', { className: 'sw-market' }, ...cells)
+        }
+
+        function AdviceHero(props) {
+          const stock = props.stock
+          const quote = stock.quote || {}
+          const advice = stock.advice || null
+          const score = advice ? advice.score : 0
+          const industry = (stock.boards || []).find((board) => board.kind === 'industry')
+          return h(
+            'div',
+            { className: 'sw-hero' },
+            h(
+              'div',
+              { className: 'sw-hero-main' },
+              h(
+                'div',
+                { className: 'sw-hero-name' },
+                h('span', { className: 'sw-name' }, displayName(stock.name) || stock.code),
+                h('span', { className: 'sw-code' }, stock.code),
+                stock.kind && stock.kind !== 'astock'
+                  ? h(Pill, { className: 'sw-pill-quiet', title: stock.kind === 'hk' ? 'T+0' : 'T+1' },
+                      `${kindLabel(stock.kind, t)}${stock.kind === 'hk' ? ' · T+0' : ''}`)
+                  : null,
+                quote.state === 'preopen' ? h(Pill, { className: 'sw-pill-warn' }, t('quote.preopen')) : null,
+                quote.state === 'suspended' ? h(Pill, { className: 'sw-pill-warn' }, t('quote.suspended')) : null,
+                industry ? h(Pill, { className: 'sw-pill-quiet' }, displayName(industry.name)) : null,
+                stock.error ? h(Pill, { className: 'sw-pill-warn' }, stock.error) : null,
+              ),
+              h(
+                'div',
+                { className: 'sw-price-line' },
+                h('span', { className: 'sw-price' }, fmt(quote.price)),
+                h('span', { className: `sw-change ${toneOf(quote.changePct)}` }, pct(quote.changePct)),
+                h('span', { className: `sw-change ${toneOf(quote.change)}` }, `${quote.change > 0 ? '+' : ''}${fmt(quote.change)}`),
+                h('span', { className: 'sw-meta-line' }, `${t('detail.volRatio')} ${fmt(stock.trend && stock.trend.volRatio)}`),
+              ),
+              h('div', { className: 'sw-summary' }, advice ? advice.summary : t('detail.none')),
+            ),
+            h(
+              'div',
+              { className: 'sw-hero-side' },
+              advice ? h(ActionPill, { action: advice.action }) : null,
+              h(
+                'div',
+                { className: 'sw-score-row' },
+                advice
+                  ? h(
+                      'div',
+                      { className: 'sw-position' },
+                      h('span', { className: 'sw-position-label' }, t('detail.position')),
+                      h('span', { className: 'sw-position-value' }, advice.position),
+                    )
+                  : null,
+                h(ScoreRing, { score, label: t('detail.score') }),
+              ),
+            ),
+          )
+        }
+
+        function ReasonsCard(props) {
+          const advice = props.advice
+          const reasons = advice && Array.isArray(advice.reasons) ? advice.reasons : []
+          const risks = advice && Array.isArray(advice.risks) ? advice.risks : []
+          return h(
+            'div',
+            { className: 'sw-card sw-card-wide' },
+            h('div', { className: 'sw-card-title' }, t('detail.reasons')),
+            h(
+              'div',
+              { className: 'sw-reasons' },
+              reasons.length === 0
+                ? h('div', { className: 'sw-hint' }, '—')
+                : reasons.map((reason, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-reason', key: index },
+                      h(
+                        'span',
+                        {
+                          className: `sw-tick ${reason.tone === 'pos' ? 'sw-tick-pos' : reason.tone === 'neg' ? 'sw-tick-neg' : 'sw-tick-neutral'}`,
+                        },
+                        reason.tone === 'pos' ? '↑' : reason.tone === 'neg' ? '↓' : '·',
+                      ),
+                      h('span', {}, reason.zh),
+                    ),
+                  ),
+            ),
+            risks.length
+              ? h(
+                  'div',
+                  { style: { marginTop: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
+                  h('div', { className: 'sw-card-title', style: { marginBottom: 2 } }, t('detail.risks')),
+                  ...risks.map((risk, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-reason', key: index },
+                      h('span', { className: 'sw-tick sw-tick-neutral' }, '!'),
+                      h('span', { style: { color: 'var(--dsw-alias-label-secondary)' } }, risk.zh),
+                    ),
+                  ),
+                )
+              : null,
+          )
+        }
+
+        function TechnicalCard(props) {
+          const stock = props.stock
+          const trend = stock.trend
+          if (!trend) return h('div', { className: 'sw-card' }, h('div', { className: 'sw-card-title' }, t('detail.technical')), h('div', { className: 'sw-hint' }, '—'))
+          return h(
+            'div',
+            { className: 'sw-card' },
+            h('div', { className: 'sw-card-title' }, t('detail.technical')),
+            h(
+              'div',
+              { className: 'sw-metrics' },
+              h(Metric, { label: t('detail.ma5'), value: fmt(trend.ma5) }),
+              h(Metric, { label: t('detail.ma10'), value: fmt(trend.ma10) }),
+              h(Metric, { label: t('detail.ma20'), value: fmt(trend.ma20) }),
+              h(Metric, { label: t('detail.ma60'), value: fmt(trend.ma60) }),
+              h(Metric, { label: t('detail.rsi'), value: fmt(trend.rsi14, 1) }),
+              h(Metric, { label: t('detail.volRatio'), value: fmt(trend.volRatio) }),
+              h(Metric, { label: t('detail.fiveDay'), value: pct(trend.fiveDayPct), className: toneOf(trend.fiveDayPct) }),
+              h(Metric, { label: t('detail.twentyDay'), value: pct(trend.twentyDayPct), className: toneOf(trend.twentyDayPct) }),
+              h(Metric, { label: t('detail.support'), value: fmt(trend.low20) }),
+              h(Metric, { label: t('detail.resistance'), value: fmt(trend.high20) }),
+            ),
+          )
+        }
+
+        function ConceptsCard(props) {
+          const boards = props.stock.boards || []
+          return h(
+            'div',
+            { className: 'sw-card' },
+            h('div', { className: 'sw-card-title' }, t('detail.concepts')),
+            boards.length === 0
+              ? h('div', { className: 'sw-hint' }, t('detail.noBoards'))
+              : h(
+                  'div',
+                  { className: 'sw-chips' },
+                  ...boards.slice(0, 12).map((board) =>
+                    h(
+                      'span',
+                      { className: 'sw-chip', key: board.code },
+                      board.kind === 'industry' ? h('span', { className: 'sw-chip-tag' }, t('detail.industry')) : null,
+                      h('span', {}, displayName(board.name)),
+                      h('span', { className: toneOf(board.changePct) }, pct(board.changePct)),
+                    ),
+                  ),
+                ),
+          )
+        }
+
+        function PeersCard(props) {
+          const peers = props.stock.peers || []
+          const industry = (props.stock.boards || []).find((board) => board.kind === 'industry')
+          return h(
+            'div',
+            { className: 'sw-card' },
+            h('div', { className: 'sw-card-title' }, `${t('detail.peers')}${industry ? ` · ${displayName(industry.name)}` : ''}`),
+            peers.length === 0
+              ? h('div', { className: 'sw-hint' }, t('detail.noPeers'))
+              : h(
+                  'div',
+                  { className: 'sw-peers' },
+                  ...peers.map((peer) =>
+                    h(
+                      'div',
+                      { className: 'sw-peer', key: peer.code },
+                      h('span', { className: 'sw-peer-name' }, displayName(peer.name)),
+                      h('span', { className: 'sw-peer-code' }, peer.code),
+                      h('span', { className: 'sw-peer-pct ' + toneOf(peer.changePct) }, pct(peer.changePct)),
+                    ),
+                  ),
+                ),
+          )
+        }
+
+        function NewsCard(props) {
+          const news = props.stock.news
+          const items = news && Array.isArray(news.items) ? news.items : []
+          const at = props.stock.newsAt
+          return h(
+            'div',
+            { className: 'sw-card sw-card-wide' },
+            h(
+              'div',
+              { className: 'sw-card-title sw-card-title-row' },
+              h('span', {}, t('detail.news')),
+              news
+                ? h(Pill, { className: news.label === 'pos' ? 'sw-pill-up' : news.label === 'neg' ? 'sw-pill-down' : 'sw-pill-quiet' }, t(`news.${news.label}`))
+                : null,
+              h(
+                'span',
+                { className: 'sw-card-tools' },
+                h('span', { className: 'sw-news-time' }, at ? `${t('news.updated')} ${new Date(at).toLocaleTimeString()}` : t('news.never')),
+                h(
+                  'button',
+                  {
+                    className: 'sw-btn sw-icon-btn',
+                    type: 'button',
+                    title: t('news.refresh'),
+                    'aria-label': t('news.refresh'),
+                    disabled: props.newsBusy,
+                    onClick: props.onRefreshNews,
+                  },
+                  props.newsBusy ? '…' : '↻',
+                ),
+              ),
+            ),
+            items.length === 0
+              ? h('div', { className: 'sw-hint' }, t('detail.noNews'))
+              : h(
+                  'div',
+                  { className: 'sw-news' },
+                  ...items.map((item, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-news-item', key: item.url || index },
+                      h(
+                        'a',
+                        { className: 'sw-news-title', href: item.url, target: '_blank', rel: 'noreferrer noopener' },
+                        item.title,
+                      ),
+                      h(
+                        'span',
+                        { className: 'sw-news-meta' },
+                        h('span', { className: item.sentiment === 'pos' ? 'sw-up' : item.sentiment === 'neg' ? 'sw-down' : 'sw-flat' }, t(`news.${item.sentiment}`)),
+                        h('span', {}, item.source),
+                        h('span', {}, item.date),
+                      ),
+                    ),
+                  ),
+                ),
+          )
+        }
+
+        function ScoreRing(props) {
+          const score = Math.max(-100, Math.min(100, Number(props.score) || 0))
+          const ratio = Math.abs(score) / 100
+          const radius = 26
+          const circumference = 2 * Math.PI * radius
+          const dash = Math.max(0.01, circumference * ratio)
+          const tone = score > 0 ? 'var(--sw-up)' : score < 0 ? 'var(--sw-down)' : 'var(--dsw-alias-border-l2)'
+          return h(
+            'div',
+            { className: 'sw-ring', title: props.label + ': ' + score },
+            h(
+              'svg',
+              { viewBox: '0 0 76 76', className: 'sw-ring-svg', role: 'img', 'aria-label': (props.label || '') + ' ' + score },
+              h('circle', { cx: 38, cy: 38, r: radius, className: 'sw-ring-track' }),
+              ratio > 0
+                ? h('circle', {
+                    cx: 38,
+                    cy: 38,
+                    r: radius,
+                    className: 'sw-ring-fill',
+                    stroke: tone,
+                    style: {
+                      strokeDasharray: dash + ' ' + circumference,
+                      transform: 'rotate(-90deg)',
+                      transformOrigin: '38px 38px',
+                    },
+                  })
+                : null,
+              h(
+                'text',
+                { x: 38, y: 43, className: 'sw-ring-value', textAnchor: 'middle', fill: tone === 'var(--dsw-alias-border-l2)' ? 'var(--dsw-alias-label-secondary)' : tone },
+                (score > 0 ? '+' : '') + score,
+              ),
+            ),
+            h('span', { className: 'sw-ring-label' }, props.label || ''),
+          )
+        }
+
+        function candlePath(from, to) {
+          return from === to ? null : from > to ? 'down' : 'up'
+        }
+
+        function IntradayChart(props) {
+          const stock = props.stock || {}
+          const [state, setState] = useState({ loading: true, error: '', bars: [], price: null, prevClose: null })
+          const levels = Array.isArray(props.levels) ? props.levels : []
+          const plan = props.plan || {}
+          const [hover, setHover] = useState(null)
+
+          useEffect(() => {
+            let alive = true
+            if (!stock.code) return () => {}
+            setState((previous) => ({ ...previous, loading: true, error: '' }))
+            api('/chart?code=' + encodeURIComponent(stock.code) + '&limit=240')
+              .then((data) => {
+                if (!alive) return
+                setState({
+                  loading: false,
+                  error: '',
+                  bars: Array.isArray(data.bars) ? data.bars : [],
+                  price: Number.isFinite(data.price) ? data.price : null,
+                  prevClose: Number.isFinite(data.prevClose) ? data.prevClose : null,
+                })
+              })
+              .catch((error) => {
+                if (!alive) return
+                setState({ loading: false, error: error && error.message ? error.message : String(error), bars: [], price: null, prevClose: null })
+              })
+            return () => {
+              alive = false
+            }
+          }, [stock.code, stock.scannedAt])
+
+          if (state.loading) return h('div', { className: 'sw-chart-empty' }, t('forecast.chartLoading'))
+          const bars = state.bars.slice(-96)
+          if (!bars.length) {
+            return h('div', { className: 'sw-chart-empty' }, state.error ? t('forecast.chartFailed') : t('forecast.chartEmpty'))
+          }
+
+          const width = 720
+          const height = 282
+          const padLeft = 46
+          const padRight = 74
+          const padTop = 10
+          const chartBottom = 186
+          const volumeTop = 200
+          const volumeBottom = 248
+
+          const price = state.price || bars[bars.length - 1].close
+          const visibleLevels = levels.filter((level) => Math.abs(level.distancePct) <= 8)
+          const prices = bars.map((bar) => bar.high).concat(bars.map((bar) => bar.low))
+          if (price) prices.push(price)
+          for (const level of visibleLevels) prices.push(level.price)
+          if (Number.isFinite(plan.longTrigger)) prices.push(plan.longTrigger)
+          if (Number.isFinite(plan.stop)) prices.push(plan.stop)
+          if (state.prevClose) prices.push(state.prevClose)
+          const max = Math.max(...prices)
+          const min = Math.min(...prices)
+          const pad = (max - min) * 0.08 || max * 0.01
+          const top = max + pad
+          const bottom = Math.max(0.0001, min - pad)
+          const y = (value) => padTop + ((top - value) / (top - bottom)) * (chartBottom - padTop)
+          const step = (width - padLeft - padRight) / bars.length
+          const bw = Math.max(1.5, step * 0.6)
+          const volumes = bars.map((bar) => bar.volume || 0)
+          const vmax = Math.max(1, ...volumes)
+          const vy = (value) => volumeBottom - (value / vmax) * (volumeBottom - volumeTop)
+          const first = bars[0].date || ''
+          const last = bars[bars.length - 1].date || ''
+          const shortTime = (text) => (text.length >= 16 ? text.slice(11, 16) : text)
+
+          const gridValues = [top, (top + bottom) / 2, bottom]
+          const lines = []
+          for (const level of visibleLevels) {
+            const tone = level.kind === 'resistance' ? 'var(--sw-up)' : 'var(--sw-down)'
+            lines.push(
+              h('line', { key: 'lv' + level.price + level.kind, x1: padLeft, x2: width - padRight, y1: y(level.price), y2: y(level.price), stroke: tone, strokeWidth: 1, strokeDasharray: '4 3', opacity: 0.75 }),
+            )
+            lines.push(
+              h('text', { key: 'lvt' + level.price + level.kind, x: width - padRight + 4, y: y(level.price) + 3, fill: tone, className: 'sw-chart-tag' }, String(level.price)),
+            )
+          }
+          if (Number.isFinite(plan.pivot)) {
+            lines.push(h('line', { key: 'pivot', x1: padLeft, x2: width - padRight, y1: y(plan.pivot), y2: y(plan.pivot), stroke: 'var(--dsw-alias-label-secondary)', strokeWidth: 1, opacity: 0.55 }))
+            lines.push(h('text', { key: 'pivott', x: width - padRight + 4, y: y(plan.pivot) + 3, className: 'sw-chart-tag sw-chart-tag-quiet' }, String(plan.pivot)))
+          }
+          if (Number.isFinite(plan.longTrigger)) {
+            lines.push(h('line', { key: 'lt', x1: padLeft, x2: width - padRight, y1: y(plan.longTrigger), y2: y(plan.longTrigger), stroke: 'var(--sw-up)', strokeWidth: 1, strokeDasharray: '2 3', opacity: 0.8 }))
+          }
+          if (Number.isFinite(plan.stop)) {
+            lines.push(h('line', { key: 'stop', x1: padLeft, x2: width - padRight, y1: y(plan.stop), y2: y(plan.stop), stroke: 'var(--sw-down)', strokeWidth: 1, strokeDasharray: '2 3', opacity: 0.8 }))
+          }
+
+          const candles = bars.map((bar, index) => {
+            const cx = padLeft + step * index + step / 2
+            const openY = y(bar.open)
+            const closeY = y(bar.close)
+            const highY = y(bar.high)
+            const lowY = y(bar.low)
+            const rising = bar.close >= bar.open
+            const tone = rising ? 'var(--sw-up)' : 'var(--sw-down)'
+            const bodyTop = Math.min(openY, closeY)
+            const bodyHeight = Math.max(1, Math.abs(closeY - openY))
+            return h(
+              'g',
+              { key: 'c' + index },
+              h('line', { x1: cx, x2: cx, y1: highY, y2: lowY, stroke: tone, strokeWidth: 1 }),
+              h('rect', { x: cx - bw / 2, y: bodyTop, width: bw, height: bodyHeight, fill: rising ? tone : 'transparent', stroke: tone, strokeWidth: 1 }),
+              h('rect', { x: cx - bw / 2, y: vy(volumes[index]), width: bw, height: Math.max(1, volumeBottom - vy(volumes[index])), fill: tone, opacity: 0.35 }),
+            )
+          })
+
+          const onMove = (event) => {
+            const rect = event.currentTarget.getBoundingClientRect()
+            if (!rect.width || !rect.height) return
+            const x = ((event.clientX - rect.left) / rect.width) * width
+            const y = ((event.clientY - rect.top) / rect.height) * height
+            const index = Math.max(0, Math.min(bars.length - 1, Math.floor((x - padLeft) / step)))
+            const bar = bars[index]
+            const price = top - ((y - padTop) / (chartBottom - padTop)) * (top - bottom)
+            const dy = Math.max(padTop, Math.min(chartBottom, y))
+            setHover((prev) =>
+              prev && prev.index === index && Math.abs(prev.y - dy) < 1
+                ? prev
+                : {
+                    index,
+                    x: padLeft + step * index + step / 2,
+                    y: dy,
+                    bar,
+                    price: Math.max(bottom, Math.min(top, price)),
+                  },
+            )
+          }
+          const barText = (value) => (Number.isFinite(value) ? value.toFixed(value >= 100 ? 2 : 3) : '—')
+          const amberPrice = hover && hover.bar && Number.isFinite(hover.bar.close) ? hover.bar.close : price
+          const amberTagY = Number.isFinite(amberPrice)
+            ? Math.max(padTop, Math.min(volumeBottom - 16, y(amberPrice) - 8))
+            : -99
+          const mouseTagY = hover
+            ? (() => {
+                const base = Math.max(padTop, Math.min(volumeBottom - 16, hover.y - 8))
+                if (Math.abs(base - amberTagY) >= 18) return base
+                return Math.max(padTop, Math.min(volumeBottom - 16, base + (base >= amberTagY ? 18 : -18)))
+              })()
+            : padTop
+          const cross = hover
+            ? h(
+                'g',
+                { className: 'sw-chart-cross' },
+                h('line', { x1: hover.x, x2: hover.x, y1: padTop, y2: volumeBottom }),
+                h('line', { x1: padLeft, x2: width - padRight, y1: hover.y, y2: hover.y }),
+                h('rect', {
+                  x: width - padRight + 2,
+                  y: mouseTagY,
+                  width: 68,
+                  height: 16,
+                  rx: 3,
+                  className: 'sw-chart-pill',
+                }),
+                h(
+                  'text',
+                  {
+                    x: width - padRight + 6,
+                    y: mouseTagY + 11,
+                    className: 'sw-chart-pill-text',
+                  },
+                  barText(hover.price),
+                ),
+                h('rect', {
+                  x: Math.max(padLeft, Math.min(width - padRight - 90, hover.x - 45)),
+                  y: volumeBottom + 7,
+                  width: 90,
+                  height: 15,
+                  rx: 3,
+                  className: 'sw-chart-pill',
+                }),
+                h(
+                  'text',
+                  {
+                    x: Math.max(padLeft, Math.min(width - padRight - 90, hover.x - 45)) + 45,
+                    y: volumeBottom + 18,
+                    textAnchor: 'middle',
+                    className: 'sw-chart-pill-text',
+                  },
+                  hover.bar.date.slice(11),
+                ),
+                h(
+                  'text',
+                  { x: padLeft + 4, y: padTop + 11, className: 'sw-chart-hover-info' },
+                  `${hover.bar.date}  O ${barText(hover.bar.open)}  H ${barText(hover.bar.high)}  L ${barText(hover.bar.low)}  C ${barText(hover.bar.close)}`,
+                ),
+              )
+            : null
+
+          return h(
+            'div',
+            { className: 'sw-chart' },
+            h(
+              'svg',
+              { viewBox: '0 0 ' + width + ' ' + height, className: 'sw-chart-svg', preserveAspectRatio: 'xMidYMid meet', role: 'img', 'aria-label': t('forecast.chart'), onMouseMove: onMove, onMouseLeave: () => setHover(null) },
+              gridValues.map((value, index) =>
+                h('g', { key: 'grid' + index },
+                  h('line', { x1: padLeft, x2: width - padRight, y1: y(value), y2: y(value), stroke: 'var(--dsw-alias-border-l1)', strokeWidth: 1 }),
+                  h('text', { x: padLeft - 6, y: y(value) + 3, textAnchor: 'end', className: 'sw-chart-axis' }, value.toFixed(value >= 100 ? 1 : 3)),
+                ),
+              ),
+              lines,
+              candles,
+              cross,
+              h('line', { x1: padLeft, x2: width - padRight, y1: volumeBottom, y2: volumeBottom, stroke: 'var(--dsw-alias-border-l1)' }),
+              h('text', { x: padLeft, y: height - 4, className: 'sw-chart-axis' }, shortTime(first)),
+              h('text', { x: width - padRight, y: height - 4, textAnchor: 'end', className: 'sw-chart-axis' }, shortTime(last)),
+              Number.isFinite(amberPrice)
+                ? h(
+                    'g',
+                    { className: 'sw-chart-price' },
+                    h('line', {
+                      x1: padLeft,
+                      x2: width - padRight,
+                      y1: y(amberPrice),
+                      y2: y(amberPrice),
+                      stroke: 'var(--sw-warn, #f0b429)',
+                      strokeWidth: 1,
+                      strokeDasharray: '6 4',
+                      opacity: 0.95,
+                    }),
+                    h('rect', {
+                      x: width - padRight + 2,
+                      y: amberTagY,
+                      width: 68,
+                      height: 16,
+                      rx: 3,
+                      className: 'sw-chart-pill',
+                    }),
+                    h(
+                      'text',
+                      {
+                        x: width - padRight + 6,
+                        y: amberTagY + 11,
+                        className: 'sw-chart-price-text',
+                      },
+                      barText(amberPrice),
+                    ),
+                  )
+                : null,
+            ),
+            h('div', { className: 'sw-chart-foot' },
+              h('span', {}, t('forecast.chartHint')),
+              h('span', { className: 'sw-chart-src' }, state.error || ''),
+            ),
+          )
+        }
+
+        function ForecastPanel(props) {
+          const forecast = props.stock ? props.stock.forecast : null
+          if (!forecast) return null
+          const score = Number(forecast.score) || 0
+          const side = score >= 0 ? 'up' : 'down'
+          const width = Math.min(50, Math.abs(score) / 2)
+          const money = (value) => (Number.isFinite(value) ? value.toFixed(value >= 100 ? 2 : 3) : '—')
+          const confidence = (level) => t('forecast.confidence.' + (level || 'low'))
+          const planCell = (label, value, tone) =>
+            h(
+              'div',
+              { className: 'sw-fc-cell' },
+              h('span', { className: 'sw-fc-cell-label' }, label),
+              h('b', { className: tone ? 'sw-' + tone : '' }, money(value)),
+            )
+          const levels = Array.isArray(forecast.levels) ? forecast.levels : []
+          const sortedLevels = levels.slice().sort((left, right) => right.price - left.price)
+          const nearestLevel = sortedLevels.reduce((best, level, index) => {
+            const gap = Math.abs(level.price - forecast.price)
+            return !best || gap < best.gap ? { gap, index } : best
+          }, null)
+          const horizons = Array.isArray(forecast.horizons) ? forecast.horizons : []
+          const bull = (forecast.reasons && forecast.reasons.bull) || []
+          const bear = (forecast.reasons && forecast.reasons.bear) || []
+          const reasonList = (items, tone) =>
+            items.length
+              ? items.map((item, index) =>
+                  h(
+                    'div',
+                    { className: 'sw-fc-reason', key: tone + index },
+                    h('b', { className: tone === 'up' ? 'sw-up' : 'sw-down' }, item.title),
+                    h('span', {}, item.detail),
+                  ),
+                )
+              : h('div', { className: 'sw-fc-empty' }, t('forecast.noReasons'))
+
+          return h(
+            'div',
+            { className: 'sw-card sw-forecast' },
+            h(
+              'div',
+              { className: 'sw-fc-head' },
+              h('span', { className: 'sw-card-title' }, t('forecast.title')),
+              h('span', { className: 'sw-fc-bias', 'data-bias': forecast.bias }, t('forecast.bias.' + forecast.bias)),
+              h('span', { className: 'sw-fc-atr' }, t('forecast.atr') + ' ' + forecast.atrPct + '%'),
+            ),
+            h('div', { className: 'sw-fc-summary' }, forecast.summary),
+            h(
+              'div',
+              { className: 'sw-fc-block' },
+              h('div', { className: 'sw-sub-title' }, t('forecast.plan')),
+              h(
+                'div',
+                { className: 'sw-fc-grid' },
+                planCell(t('forecast.pivot'), forecast.intraday.pivot),
+                planCell(t('forecast.longTrigger'), forecast.intraday.longTrigger, 'up'),
+                planCell(t('forecast.longTarget'), forecast.intraday.longTarget, 'up'),
+                planCell(t('forecast.shortTarget'), forecast.intraday.shortTarget, 'down'),
+                planCell(t('forecast.stop'), forecast.intraday.stop, 'down'),
+              ),
+              h('div', { className: 'sw-fc-note' }, forecast.intraday.note),
+            ),
+            h(
+              'div',
+              { className: 'sw-fc-block' },
+              h('div', { className: 'sw-sub-title' }, t('forecast.levels')),
+              h(
+                'div',
+                { className: 'sw-levels-row' },
+                h(
+                  'div',
+                  { className: 'sw-levels-chart' },
+                  h(IntradayChart, { stock: props.stock, levels: levels, plan: forecast.intraday }),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-levels-list' },
+                  sortedLevels.length
+                    ? sortedLevels.map((level, index) =>
+                        h(
+                          'div',
+                          {
+                            className: 'sw-fc-level' + (nearestLevel && nearestLevel.index === index ? ' is-nearest' : ''),
+                            key: 'level' + index,
+                          },
+                          nearestLevel && nearestLevel.index === index
+                            ? h('span', { className: 'sw-fc-near' }, t('forecast.near'))
+                            : null,
+                          h('b', { className: 'sw-mono' }, money(level.price)),
+                          h('span', { className: 'sw-fc-tag', 'data-kind': level.kind }, t('forecast.' + level.kind)),
+                          h('span', { className: 'sw-fc-tag' }, t('forecast.' + (level.strength || 'weak'))),
+                          h('span', { className: 'sw-fc-dist' }, (level.distancePct > 0 ? '+' : '') + level.distancePct + '%'),
+                          h('span', { className: 'sw-fc-action' }, level.action),
+                        ),
+                      )
+                    : h('div', { className: 'sw-fc-empty' }, '—'),
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'sw-fc-block' },
+              h('div', { className: 'sw-sub-title' }, t('forecast.horizon')),
+              h(
+                'div',
+                { className: 'sw-fc-horizons' },
+                horizons.map((item) =>
+                  h(
+                    'div',
+                    { className: 'sw-fc-horizon', key: 'h' + item.days },
+                    h('div', { className: 'sw-fc-horizon-head' },
+                      h('span', {}, item.days === 5 ? t('forecast.days5') : t('forecast.days30')),
+                      h('span', { className: item.pct >= 0 ? 'sw-up' : 'sw-down' }, (item.pct > 0 ? '+' : '') + item.pct + '%'),
+                    ),
+                    h('div', { className: 'sw-fc-horizon-target' }, h('b', { className: 'sw-mono' }, money(item.target))),
+                    h('div', { className: 'sw-fc-horizon-range' }, t('forecast.range') + ' ' + money(item.low) + ' – ' + money(item.high)),
+                    h('div', { className: 'sw-fc-horizon-foot' }, confidence(item.confidence)),
+                    h('div', { className: 'sw-fc-method' }, item.method),
+                  ),
+                ),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'sw-fc-block' },
+              h('div', { className: 'sw-sub-title' }, t('forecast.reasons')),
+              h('div', { className: 'sw-fc-reasons' },
+                h('div', { className: 'sw-fc-reason-col' }, h('div', { className: 'sw-fc-reason-head sw-up' }, t('forecast.bull')), reasonList(bull, 'up')),
+                h('div', { className: 'sw-fc-reason-col' }, h('div', { className: 'sw-fc-reason-head sw-down' }, t('forecast.bear')), reasonList(bear, 'down')),
+              ),
+            ),
+            h('div', { className: 'sw-fc-score-note' }, t('forecast.scoreNote')),
+          )
+        }
+
+        function Detail(props) {
+          const stock = props.stock
+          const labels = props.labels || {}
+          if (!stock) {
+            return h(
+              'div',
+              { className: 'sw-detail' },
+              h('div', { className: 'sw-empty' }, h('span', {}, props.loading ? t('app.loading') : t('detail.none'))),
+            )
+          }
+          return h(
+            'div',
+            { className: 'sw-detail' },
+            h(AdviceHero, { stock }),
+            h(ForecastPanel, { stock }),
+            h(ReasonsCard, { advice: stock.advice }),
+            h(
+              'div',
+              { className: 'sw-cards' },
+              h(TechnicalCard, { stock }),
+              h(ConceptsCard, { stock }),
+              h(PeersCard, { stock }),
+              h(NewsCard, { stock, newsBusy: props.newsBusy, onRefreshNews: props.onRefreshNews }),
+            ),
+            h(
+              'div',
+              { className: 'sw-footer' },
+              h('span', {}, t('app.disclaimer')),
+              h('span', {}, `${stock.source ? `${labels[stock.source] || stock.source} · ` : ''}${t('footer.updated')} ${stock.scannedAt ? new Date(stock.scannedAt).toLocaleTimeString() : '—'}`),
+            ),
+          )
+        }
+
+        function AddBox(props) {
+          const [query, setQuery] = useState('')
+          const [items, setItems] = useState([])
+          const [error, setError] = useState('')
+          const [busy, setBusy] = useState(false)
+          const timer = useRef(null)
+          const inputRef = useRef(null)
+
+          useEffect(() => {
+            if (inputRef.current) inputRef.current.focus()
+          }, [])
+
+          useEffect(
+            () => () => {
+              if (timer.current) clearTimeout(timer.current)
+            },
+            [],
+          )
+
+          const search = useCallback((text) => {
+            if (timer.current) clearTimeout(timer.current)
+            if (!text || text.trim().length === 0) {
+              setItems([])
+              return
+            }
+            timer.current = setTimeout(async () => {
+              try {
+                const results = await api(`/search?q=${encodeURIComponent(text.trim())}`)
+                setItems(Array.isArray(results) ? results.slice(0, 6) : [])
+              } catch {
+                setItems([])
+              }
+            }, 280)
+          }, [])
+
+          const submit = useCallback(
+            async (value) => {
+              const text = String(value || query || '').trim()
+              if (!text || busy) return
+              setBusy(true)
+              setError('')
+              try {
+                await props.onAdd(text)
+                setQuery('')
+                setItems([])
+                props.onClose()
+              } catch (err) {
+                setError(err && err.message ? err.message : String(err))
+              } finally {
+                setBusy(false)
+              }
+            },
+            [query, busy, props],
+          )
+
+          return h(
+            'div',
+            { className: 'sw-addbox' },
+            h(
+              'div',
+              { className: 'sw-field' },
+              h('input', {
+                ref: inputRef,
+                className: 'sw-input',
+                value: query,
+                placeholder: t('add.placeholder'),
+                'aria-label': t('add.placeholder'),
+                disabled: busy,
+                onChange: (event) => {
+                  const text = event.target.value
+                  setQuery(text)
+                  setError('')
+                  search(text)
+                },
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    if (items.length === 1) submit(items[0].code)
+                    else submit(query)
+                  } else if (event.key === 'Escape') {
+                    props.onClose()
+                  }
+                },
+              }),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-primary', type: 'button', disabled: busy, onClick: () => submit(query) },
+                busy ? t('add.adding') : t('add.submit'),
+              ),
+            ),
+            items.length
+              ? h(
+                  'div',
+                  { className: 'sw-suggest', role: 'listbox' },
+                  ...items.map((item) =>
+                    h(
+                      'div',
+                      {
+                        className: 'sw-suggest-item',
+                        key: item.code,
+                        role: 'option',
+                        onMouseDown: (event) => {
+                          event.preventDefault()
+                          submit(item.code)
+                        },
+                      },
+                      h('span', {}, displayName(item.name)),
+                      item.kind && item.kind !== 'astock' ? h('span', { className: 'sw-chip-tag' }, kindLabel(item.kind, t)) : null,
+                      h('span', { className: 'sw-suggest-code' }, item.code),
+                    ),
+                  ),
+                )
+              : null,
+            error ? h('div', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)', marginTop: 6 } }, error) : null,
+          )
+        }
+
+        function SourcesPanel(props) {
+          const sources = props.sources || {}
+          const enabled = sources.enabled || {}
+          const health = sources.health || {}
+          const labels = sources.labels || {}
+          const [busyId, setBusyId] = useState(null)
+          const [results, setResults] = useState({})
+
+          const toggle = async (id, value) => {
+            try {
+              await props.onSave({ enabled: { [id]: value } })
+            } catch (error) {
+              setResults((current) => ({ ...current, [id]: { ok: false, error: error.message } }))
+            }
+          }
+
+          const makePrimary = async (id) => {
+            try {
+              await props.onSave({ primary: id })
+            } catch (error) {
+              setResults((current) => ({ ...current, [id]: { ok: false, error: error.message } }))
+            }
+          }
+
+          const test = async (id) => {
+            setBusyId(id)
+            try {
+              const result = await props.onTest(id)
+              setResults((current) => ({ ...current, [id]: result }))
+            } catch (error) {
+              setResults((current) => ({ ...current, [id]: { ok: false, error: error.message } }))
+            } finally {
+              setBusyId(null)
+            }
+          }
+
+          const statusOf = (id) => {
+            const tested = results[id]
+            if (tested) {
+              return tested.ok
+                ? `${t('sources.ok')} · ${tested.latencyMs}ms`
+                : `${t('sources.fail')}：${tested.error || ''}`
+            }
+            const entry = health[id]
+            if (entry && entry.lastOkAt) return `${t('sources.ok')} · ${entry.latencyMs}ms`
+            if (entry && entry.lastFailAt) return `${t('sources.fail')}：${entry.lastError || ''}`
+            return t('sources.never')
+          }
+
+          return h(
+            'div',
+            { className: 'sw-settings-row' },
+            ...['eastmoney', 'tencent'].map((id) =>
+              h(
+                'div',
+                { className: 'sw-source-row', key: id },
+                h(
+                  'label',
+                  { className: 'sw-check' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: enabled[id] !== false,
+                    onChange: (event) => toggle(id, event.target.checked),
+                  }),
+                  h('span', {}, `${labels[id] || id}${sources.primary === id ? ` · ${t('sources.primary')}` : ''}`),
+                ),
+                h('span', { className: 'sw-hint', title: statusOf(id) }, statusOf(id)),
+                sources.primary !== id && enabled[id] !== false
+                  ? h(
+                      'button',
+                      { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => makePrimary(id) },
+                      t('sources.setPrimary'),
+                    )
+                  : null,
+                h(
+                  'button',
+                  { className: 'sw-btn sw-btn-sm', type: 'button', disabled: busyId === id, onClick: () => test(id) },
+                  busyId === id ? t('sources.testing') : t('sources.test'),
+                ),
+              ),
+            ),
+          )
+        }
+
+        function SettingsPage(props) {
+          const settings = props.settings || {}
+          const [cron, setCron] = useState(settings.cron || '')
+          const [autoScan, setAutoScan] = useState(settings.autoScan !== false)
+          const [newsEnabled, setNewsEnabled] = useState(settings.newsEnabled !== false)
+          const [busy, setBusy] = useState(false)
+          const [message, setMessage] = useState('')
+          const [failed, setFailed] = useState(false)
+          const push = settings.push || {}
+          const [pushEnabled, setPushEnabled] = useState(push.enabled === true)
+          const [pushChannel, setPushChannel] = useState(push.channel || 'dingtalk')
+          const [pushBusy, setPushBusy] = useState(false)
+          const [pushMessage, setPushMessage] = useState('')
+          const [pushOk, setPushOk] = useState(true)
+
+          const CHANNEL_FIELDS = {
+            dingtalk: [['webhook', 'push.webhook'], ['secret', 'push.secret']],
+            wecom: [['webhook', 'push.webhook']],
+            feishu: [['webhook', 'push.webhook'], ['secret', 'push.feishuSecret']],
+            bark: [['endpoint', 'push.barkEndpoint'], ['key', 'push.barkKey']],
+            serverchan: [['key', 'push.serverKey']],
+            pushplus: [['token', 'push.pushplusToken']],
+            telegram: [['botToken', 'push.botToken'], ['chatId', 'push.chatId']],
+            webhook: [['url', 'push.webhook']],
+          }
+          const CHANNEL_IDS = Object.keys(CHANNEL_FIELDS)
+          const buildForm = () => {
+            const form = {}
+            for (const id of CHANNEL_IDS) {
+              form[id] = {}
+              for (const field of CHANNEL_FIELDS[id]) {
+                form[id][field[0]] = push.channels?.[id]?.[field[0]] || ''
+              }
+            }
+            return form
+          }
+          const [pushForm, setPushForm] = useState(buildForm)
+
+          useEffect(() => {
+            setCron(settings.cron || '')
+            setAutoScan(settings.autoScan !== false)
+            setNewsEnabled(settings.newsEnabled !== false)
+          }, [settings.cron, settings.autoScan, settings.newsEnabled])
+
+          useEffect(() => {
+            setPushEnabled(push.enabled === true)
+            setPushChannel(push.channel || 'dingtalk')
+            setPushForm(buildForm())
+          }, [settings.push])
+
+          const save = async () => {
+            setBusy(true)
+            setMessage('')
+            setFailed(false)
+            try {
+              await props.onSave({ cron, autoScan, newsEnabled })
+              setMessage(t('settings.saved'))
+            } catch (error) {
+              setFailed(true)
+              setMessage(error && error.message ? error.message : String(error))
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const filledChannel = () => {
+            const filled = {}
+            for (const field of CHANNEL_FIELDS[pushChannel]) {
+              const value = String(pushForm[pushChannel]?.[field[0]] || '').trim()
+              if (value) filled[field[0]] = value
+            }
+            return filled
+          }
+
+          const savePush = async () => {
+            setPushBusy(true)
+            setPushMessage('')
+            try {
+              await props.onSavePush({
+                enabled: pushEnabled,
+                channel: pushChannel,
+                channels: { [pushChannel]: filledChannel() },
+              })
+              setPushOk(true)
+              setPushMessage(`${t('settings.saved')} · ${t('push.notTested')}`)
+            } catch (error) {
+              setPushOk(false)
+              setPushMessage(error.message)
+            } finally {
+              setPushBusy(false)
+            }
+          }
+
+          const testPush = async () => {
+            if (!pushEnabled) {
+              setPushOk(false)
+              setPushMessage(t('push.needEnable'))
+              return
+            }
+            setPushBusy(true)
+            setPushMessage('')
+            try {
+              await props.onSavePush({
+                enabled: true,
+                channel: pushChannel,
+                channels: { [pushChannel]: filledChannel() },
+              })
+              const result = await props.onTestPush(pushChannel)
+              if (result && result.ok) {
+                setPushOk(true)
+                setPushMessage(`${t('push.ok')} · ${result.channel} · ${result.ms || 0}ms · ${t('push.verified')}`)
+              } else {
+                setPushOk(false)
+                setPushMessage(`${t('push.fail')}：${result?.error || ''}`)
+              }
+            } catch (error) {
+              setPushOk(false)
+              setPushMessage(error.message)
+            } finally {
+              setPushBusy(false)
+            }
+          }
+
+          const channelConfigured = (id) => {
+            const config = push.channels?.[id] || {}
+            const primary = CHANNEL_FIELDS[id][0][0]
+            return Boolean(String(config[primary] || '').trim()) || config.has?.[primary] === true
+          }
+
+          const channelVerified = (id) => push.channels?.[id]?.verified === true
+          const channelStatus = (id) => {
+            const config = push.channels?.[id] || {}
+            if (config.verified === true) {
+              return `${t('push.verified')}${config.testedAt ? ` · ${new Date(config.testedAt).toLocaleString()}` : ''}`
+            }
+            if (config.testError) return `${t('push.notTested')} · ${config.testError}`
+            return channelConfigured(id) ? t('push.notTested') : t('push.notConfigured')
+          }
+          const channelTarget = (id) => {
+            const config = push.channels?.[id] || {}
+            const value = config.url || config.webhook || config.endpoint || ''
+            if (!value) return ''
+            try {
+              return new URL(value).host
+            } catch {
+              return ''
+            }
+          }
+          const verifiedNames = CHANNEL_IDS.filter(channelVerified).map((id) => t(`push.channel.${id}`))
+          const savedNames = CHANNEL_IDS.filter(channelConfigured).map((id) => {
+            const host = channelTarget(id)
+            return `${t(`push.channel.${id}`)}${channelVerified(id) ? ` · ${t('push.verified')}` : ''}${host ? ` · ${host}` : ''}`
+          })
+
+          return h(
+            'div',
+            { className: 'sw-import' },
+            h(
+              'div',
+              { className: 'sw-import-head' },
+              h('span', { style: { fontSize: 15, fontWeight: 600 } }, t('settings.title')),
+              h('span', { className: 'sw-hint', style: { marginLeft: 'auto' } }, t('settings.subtitle')),
+              props.onClose
+                  ? h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose }, '✕')
+                  : null,
+            ),
+            h(
+              'div',
+              { className: 'sw-settings-grid' },
+              h(
+                'div',
+                { className: 'sw-card' },
+                h('div', { className: 'sw-card-title' }, t('settings.general')),
+                h(
+                  'div',
+                  { className: 'sw-settings-row' },
+                  h(
+                    'span',
+                    { className: 'sw-settings-label', title: t('settings.cronHint') },
+                    t('settings.cron'),
+                    h('span', { className: 'sw-label-q' }, 'ⓘ'),
+                  ),
+                  h('input', {
+                    className: 'sw-input',
+                    value: cron,
+                    'aria-label': t('settings.cron'),
+                    onChange: (event) => setCron(event.target.value),
+                  }),
+                ),
+                h(
+                  'label',
+                  { className: 'sw-check' },
+                  h('input', { type: 'checkbox', checked: autoScan, onChange: (event) => setAutoScan(event.target.checked) }),
+                  h('span', {}, t('settings.auto')),
+                ),
+                h(
+                  'label',
+                  { className: 'sw-check' },
+                  h('input', { type: 'checkbox', checked: newsEnabled, onChange: (event) => setNewsEnabled(event.target.checked) }),
+                  h('span', {}, t('settings.news')),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-import-foot' },
+                  h('button', { className: 'sw-btn sw-btn-sm', type: 'button', disabled: busy, onClick: save }, busy ? t('app.saving') : t('app.save')),
+                  failed
+                    ? h('span', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, message)
+                    : message
+                      ? h('span', { className: 'sw-hint' }, message)
+                      : null,
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-card' },
+                h('div', { className: 'sw-card-title', title: t('sources.hint') }, t('sources.title'), h('span', { className: 'sw-label-q' }, 'ⓘ')),
+                h(SourcesPanel, {
+                  sources: props.sources,
+                  onSave: props.onSaveSources,
+                  onTest: props.onTest,
+                }),
+              ),
+              h(
+                'div',
+                { className: 'sw-card' },
+                h('div', { className: 'sw-card-title' }, t('push.title')),
+                h(
+                  'label',
+                  { className: 'sw-check' },
+                  h('input', {
+                    type: 'checkbox',
+                    checked: pushEnabled,
+                    onChange: (event) => setPushEnabled(event.target.checked),
+                  }),
+                  h('span', {}, t('push.enabled')),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-tabs sw-tabs-wrap' },
+                  ...CHANNEL_IDS.map((channel) =>
+                    h(
+                      'button',
+                      {
+                        key: channel,
+                        type: 'button',
+                        className: 'sw-tab',
+                        'data-active': pushChannel === channel ? 'true' : 'false',
+                        title: t(`push.hint.${channel}`),
+                        onClick: () => setPushChannel(channel),
+                      },
+                      t(`push.channel.${channel}`),
+                      channelVerified(channel)
+                        ? h('span', { className: 'sw-dot', 'data-state': 'verified' })
+                        : channelConfigured(channel)
+                          ? h('span', { className: 'sw-dot' })
+                          : null,
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-status-card' },
+                  h(
+                    'div',
+                    { className: 'sw-status-line' },
+                    h('span', { className: 'sw-settings-label' }, t('push.statusTitle')),
+                    h(
+                      'span',
+                      {
+                        className: 'sw-badge',
+                        'data-verified': channelVerified(pushChannel) ? 'true' : 'false',
+                      },
+                      channelVerified(pushChannel)
+                        ? t('push.verified')
+                        : channelConfigured(pushChannel)
+                          ? t('push.notTested')
+                          : t('push.notConfigured'),
+                    ),
+                    h('span', { className: 'sw-hint' }, channelStatus(pushChannel)),
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-hint' },
+                    `${t('push.verifiedList')}: ${verifiedNames.length ? verifiedNames.join(', ') : '—'}`,
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-hint' },
+                    `${t('push.savedList')}: ${savedNames.length ? savedNames.join(', ') : '—'}`,
+                  ),
+                  h('div', { className: 'sw-hint' }, t('push.needTest')),
+                ),
+                ...CHANNEL_FIELDS[pushChannel].map((field) => {
+                  const [name, labelKey] = field
+                  const saved =
+                    push.channels?.[pushChannel]?.has?.[name] ||
+                    Boolean(String(push.channels?.[pushChannel]?.[name] || '').trim())
+                  return h(
+                    'div',
+                    { className: 'sw-settings-row', key: name },
+                    h('span', { className: 'sw-settings-label' }, t(labelKey)),
+                    h('input', {
+                      className: 'sw-input',
+                      type: name === 'secret' || name === 'key' || name === 'token' || name === 'botToken' ? 'password' : 'text',
+                      value: pushForm[pushChannel]?.[name] || '',
+                      placeholder: saved ? t('push.savedKeep') : t(labelKey),
+                      'aria-label': t(labelKey),
+                      onChange: (event) =>
+                        setPushForm((current) => ({
+                          ...current,
+                          [pushChannel]: { ...current[pushChannel], [name]: event.target.value },
+                        })),
+                    }),
+                  )
+                }),
+                h(
+                  'div',
+                  { className: 'sw-import-foot' },
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-sm', type: 'button', disabled: pushBusy, onClick: savePush },
+                    t('app.save'),
+                  ),
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-sm', type: 'button', disabled: pushBusy, onClick: testPush },
+                    pushBusy ? t('push.testing') : t('push.test'),
+                  ),
+                ),
+                pushMessage
+                  ? h(
+                      'span',
+                      {
+                        className: 'sw-hint',
+                        style: { color: pushOk ? undefined : 'var(--dsw-alias-state-error-primary)' },
+                      },
+                      pushMessage,
+                    )
+                  : null,
+                (props.pushLog || []).length
+                  ? h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      h('span', { className: 'sw-settings-label' }, t('push.log')),
+                      ...(props.pushLog || []).slice(0, 3).map((entry) =>
+                        h(
+                          'span',
+                          { className: 'sw-hint', key: `${entry.at}-${entry.title}` },
+                          `${new Date(entry.at).toLocaleTimeString()} · ${entry.ok ? t('push.ok') : `${t('push.fail')}：${entry.error || ''}`}`,
+                        ),
+                      ),
+                    )
+                  : null,
+              ),
+              h(
+                'div',
+                { className: 'sw-card' },
+                h('div', { className: 'sw-card-title', title: t('settings.visionHint') }, t('settings.vision'), h('span', { className: 'sw-label-q' }, 'ⓘ')),
+                h(
+                  'span',
+                  {
+                    className: 'sw-hint',
+                    style: props.vision && props.vision.available ? undefined : { color: 'var(--dsw-alias-state-warn-primary)' },
+                  },
+                  props.vision && props.vision.available ? t('settings.visionOk') : t('settings.visionMissing'),
+                ),
+              ),
+            ),
+          )
+        }
+
+        function ReviewPanel(props) {
+          const [days, setDays] = useState(7)
+          const [tick, setTick] = useState(0)
+          const [data, setData] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+
+          useEffect(() => {
+            let alive = true
+            setBusy(true)
+            setError('')
+            api(`/review?days=${days}`)
+              .then((result) => {
+                if (alive) setData(result)
+              })
+              .catch((err) => {
+                if (alive) setError(err.message)
+              })
+              .finally(() => {
+                if (alive) setBusy(false)
+              })
+            return () => {
+              alive = false
+            }
+          }, [days, tick])
+
+          const windows = [1, 3, 5]
+          const actionRows = data ? Object.values(data.actions || {}) : []
+          const records = data ? data.records || [] : []
+
+          return h(
+            'div',
+            { className: 'sw-import' },
+            h(
+              'div',
+              { className: 'sw-import-head' },
+              h('span', { style: { fontSize: 15, fontWeight: 600 } }, t('review.title')),
+              h(
+                'div',
+                { className: 'sw-tabs' },
+                ...[7, 30, 90].map((value) =>
+                  h(
+                    'button',
+                    {
+                      key: value,
+                      type: 'button',
+                      className: 'sw-tab',
+                      'data-active': days === value ? 'true' : 'false',
+                      onClick: () => setDays(value),
+                    },
+                    `${value}d`,
+                  ),
+                ),
+              ),
+              h(
+                'button',
+                {
+                  className: 'sw-btn sw-btn-sm sw-btn-ghost',
+                  type: 'button',
+                  style: { marginLeft: 'auto' },
+                  disabled: busy,
+                  onClick: () => setTick((value) => value + 1),
+                },
+                busy ? t('review.loading') : t('review.refresh'),
+              ),
+              props.onClose
+                  ? h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose }, '✕')
+                  : null,
+            ),
+            error ? h('div', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,
+            data && data.total === 0 ? h('div', { className: 'sw-empty' }, h('span', {}, t('review.empty'))) : null,
+            data && data.total > 0
+              ? h(
+                  'div',
+                  { className: 'sw-review-grid' },
+                  ...windows.map((window) => {
+                    const stat = data.windows[window] || { judged: 0, hit: 0, rate: 0, avgExcess: null }
+                    return h(
+                      'div',
+                      { className: 'sw-stat', key: window },
+                      h('span', { className: 'sw-stat-label' }, `T+${window}`),
+                      h('span', { className: 'sw-stat-value' }, `${stat.rate}%`),
+                      h('span', { className: 'sw-hint' }, `${stat.hit}/${stat.judged} · ${t('review.avgExcess')} ${stat.avgExcess ?? '—'}%`),
+                    )
+                  }),
+                )
+              : null,
+            data && data.total > 0
+              ? h(
+                  'div',
+                  { className: 'sw-card' },
+                  h('div', { className: 'sw-card-title' }, t('review.actions')),
+                  ...actionRows.map((bucket) =>
+                    h(
+                      'div',
+                      { className: 'sw-metric', key: bucket.action },
+                      h('span', { className: 'sw-metric-label' }, t(`action.${bucket.action}`)),
+                      h(
+                        'span',
+                        { className: 'sw-metric-value' },
+                        `${bucket.rate}% · ${bucket.hit}/${bucket.judged} · ${bucket.avgExcess ?? '—'}%`,
+                      ),
+                    ),
+                  ),
+                )
+              : null,
+            data && data.total > 0
+              ? h(
+                  'div',
+                  { className: 'sw-card' },
+                  h('div', { className: 'sw-card-title' }, t('review.records')),
+                  ...records.map((record, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-review-row', key: `${record.code}-${record.at}-${index}` },
+                      h('span', { className: 'sw-review-name' }, `${record.name} ${record.code}`),
+                      h('span', { className: `sw-pill ${ACTION_CLASS[record.action] || 'sw-pill-quiet'}` }, t(`action.${record.action}`)),
+                      ...windows.map((window) => {
+                        const outcome = record.outcomes[window]
+                        return h(
+                          'span',
+                          {
+                            className: `sw-review-ex ${outcome ? (outcome.correct ? 'sw-up' : 'sw-down') : 'sw-flat'}`,
+                            key: window,
+                          },
+                          h('span', { className: 'sw-hint' }, `T+${window} `),
+                          outcome ? `${outcome.excess > 0 ? '+' : ''}${outcome.excess}%` : t('review.pending'),
+                        )
+                      }),
+                    ),
+                  ),
+                )
+              : null,
+          )
+        }
+
+        function AnomalyPanel(props) {
+          const cfg = props.settings || {}
+          const alerts = props.alerts || []
+          const [enabled, setEnabled] = useState(cfg.enabled !== false)
+          const [jumpPct, setJumpPct] = useState(cfg.jumpPct ?? 1.5)
+          const [volumeRatio, setVolumeRatio] = useState(cfg.volumeRatio ?? 3)
+          const [cooldownMin, setCooldownMin] = useState(cfg.cooldownMin ?? 30)
+          const [push, setPush] = useState(cfg.push !== false)
+          const [includeMarket, setIncludeMarket] = useState(cfg.includeMarket !== false)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [message, setMessage] = useState('')
+          const [confirmClear, setConfirmClear] = useState(false)
+
+          useEffect(() => {
+            setEnabled(cfg.enabled !== false)
+            setJumpPct(cfg.jumpPct ?? 1.5)
+            setVolumeRatio(cfg.volumeRatio ?? 3)
+            setCooldownMin(cfg.cooldownMin ?? 30)
+            setPush(cfg.push !== false)
+            setIncludeMarket(cfg.includeMarket !== false)
+          }, [cfg.enabled, cfg.jumpPct, cfg.volumeRatio, cfg.cooldownMin, cfg.push, cfg.includeMarket])
+
+          const save = async () => {
+            setBusy(true)
+            setError('')
+            setMessage('')
+            try {
+              const next = await api('/anomaly/settings', {
+                enabled,
+                jumpPct: Number(jumpPct),
+                volumeRatio: Number(volumeRatio),
+                cooldownMin: Number(cooldownMin),
+                push,
+                includeMarket,
+              })
+              props.onChanged(next)
+              setMessage(t('settings.saved'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const check = async () => {
+            setBusy(true)
+            setError('')
+            setMessage('')
+            try {
+              const next = await api('/anomaly/check', {})
+              props.onChanged(next)
+              const count = next.result?.alerts?.length || 0
+              setMessage(count ? `${t('anomaly.found')} ${count} ${t('anomaly.countSuffix')}` : t('anomaly.none'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const clear = async () => {
+            if (busy) return
+            if (!confirmClear) {
+              setConfirmClear(true)
+              setTimeout(() => setConfirmClear(false), 3000)
+              return
+            }
+            setBusy(true)
+            setError('')
+            try {
+              const next = await api('/anomaly/clear', {})
+              props.onChanged(next)
+              setConfirmClear(false)
+              setMessage(t('anomaly.cleared'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const numberField = (label, value, setter) =>
+            h(
+              'div',
+              { className: 'sw-settings-row' },
+              h('span', { className: 'sw-settings-label' }, label),
+              h('input', {
+                className: 'sw-input',
+                type: 'number',
+                value,
+                onChange: (event) => setter(event.target.value),
+              }),
+            )
+
+          return h(
+            'div',
+            { className: 'sw-import' },
+            h(
+              'div',
+              { className: 'sw-import-head' },
+              h('span', { style: { fontSize: 15, fontWeight: 600 } }, t('anomaly.title')),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-sm sw-btn-primary', type: 'button', style: { marginLeft: 'auto' }, disabled: busy, onClick: check },
+                busy ? t('anomaly.checking') : t('anomaly.check'),
+              ),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-sm', type: 'button', disabled: busy || alerts.length === 0, onClick: clear },
+                confirmClear ? t('anomaly.confirmClear') : t('anomaly.clear'),
+              ),
+              props.onClose
+                  ? h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose }, '✕')
+                  : null,
+            ),
+            error ? h('div', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error) : null,
+            message ? h('div', { className: 'sw-hint' }, message) : null,
+            h(
+              'div',
+              { className: 'sw-card' },
+              h('div', { className: 'sw-card-title' }, t('anomaly.settings')),
+              h(
+                'label',
+                { className: 'sw-check' },
+                h('input', { type: 'checkbox', checked: enabled, onChange: (event) => setEnabled(event.target.checked) }),
+                h('span', {}, t('anomaly.enabled')),
+              ),
+              numberField(t('anomaly.jump'), jumpPct, setJumpPct),
+              numberField(t('anomaly.volume'), volumeRatio, setVolumeRatio),
+              numberField(t('anomaly.cooldown'), cooldownMin, setCooldownMin),
+              h(
+                'label',
+                { className: 'sw-check' },
+                h('input', { type: 'checkbox', checked: push, onChange: (event) => setPush(event.target.checked) }),
+                h('span', {}, t('anomaly.push')),
+              ),
+              h(
+                'label',
+                { className: 'sw-check' },
+                h('input', { type: 'checkbox', checked: includeMarket, onChange: (event) => setIncludeMarket(event.target.checked) }),
+                h('span', {}, t('anomaly.market')),
+              ),
+              h('div', { className: 'sw-hint', style: { lineHeight: 1.6 } }, t('anomaly.rulesHint')),
+              h(
+                'div',
+                { className: 'sw-import-foot' },
+                h('button', { className: 'sw-btn sw-btn-sm', type: 'button', disabled: busy, onClick: save }, t('app.save')),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'sw-card' },
+              h('div', { className: 'sw-card-title' }, `${t('anomaly.title')} · ${alerts.length}`),
+              alerts.length === 0
+                ? h('div', { className: 'sw-hint' }, t('anomaly.empty'))
+                : alerts.map((alert) =>
+                    h(
+                      'div',
+                      { className: 'sw-alert', key: alert.id },
+                      h('span', { className: 'sw-alert-time' }, new Date(alert.at).toLocaleTimeString()),
+                      h(
+                        'div',
+                        { className: 'sw-alert-main' },
+                        h(
+                          'div',
+                          {},
+                          `${alert.name} ${alert.code} `,
+                          h('span', { className: 'sw-pill sw-pill-warn' }, alert.label),
+                        ),
+                        h(
+                          'span',
+                          { className: 'sw-hint' },
+                          `${alert.detail} · 现价 ${alert.price ?? '—'} ${pct(alert.changePct)}`,
+                        ),
+                      ),
+                    ),
+                  ),
+            ),
+          )
+        }
+
+        function ReportSheet(props) {
+          const [runs, setRuns] = useState([])
+          const [taskId, setTaskId] = useState(props.taskId || '')
+          const [runId, setRunId] = useState(props.runId || '')
+          const [run, setRun] = useState(null)
+          const [analysis, setAnalysis] = useState(null)
+          const [analysisError, setAnalysisError] = useState('')
+          const [view, setView] = useState('review')
+          const [stats, setStats] = useState(null)
+          const [days, setDays] = useState(30)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [tasks, setTasks] = useState([])
+          const [proposal, setProposal] = useState(null)
+          const [proposalBusy, setProposalBusy] = useState(false)
+          const [applied, setApplied] = useState('')
+          const [undoTarget, setUndoTarget] = useState(null)
+
+          const fmtPct = (value) => {
+            if (value === null || value === undefined || Number.isNaN(Number(value))) return '—'
+            const number = Number(value)
+            return `${number > 0 ? '+' : ''}${number.toFixed(2)}%`
+          }
+          const fmtPrice = (value) => (value === null || value === undefined ? '—' : String(value))
+          const fmtTime = (at) => {
+            const date = new Date(Number(at) || Date.now())
+            return `${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+          }
+          const statusText = (status) =>
+            status === 'quiet' ? t('task.status.quiet') : status === 'error' ? t('task.status.error') : t('task.status.ok')
+
+          const openRun = async (id) => {
+            if (!id) return
+            setRunId(id)
+            setBusy(true)
+            setError('')
+            setAnalysis(null)
+            setAnalysisError('')
+            setProposal(null)
+            setApplied('')
+            setUndoTarget(null)
+            try {
+              const detail = await api(`/tasks/run?id=${encodeURIComponent(id)}`).catch(() => ({}))
+              setRun(detail.run || null)
+              const judged = await api(`/report/run?runId=${encodeURIComponent(id)}`).catch((err) => ({ error: err.message }))
+              if (judged.analysis) setAnalysis(judged.analysis)
+              else setAnalysisError(judged.error || t('report.error'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const loadRuns = async (selectId) => {
+            try {
+              const query = `/tasks/runs?limit=100${taskId ? `&taskId=${encodeURIComponent(taskId)}` : ''}`
+              const next = await api(query)
+              const list = next.runs || []
+              setRuns(list)
+              const wanted = selectId || list[0]?.id
+              if (wanted) openRun(wanted)
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const loadStats = async (force) => {
+            setBusy(true)
+            setError('')
+            try {
+              const query = `/report/stats?days=${days}${taskId ? `&taskId=${encodeURIComponent(taskId)}` : ''}${force ? '&force=1' : ''}`
+              const next = await api(query)
+              setStats(next)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const openProposal = async () => {
+            if (!runId) return
+            setProposalBusy(true)
+            setError('')
+            setApplied('')
+            try {
+              const next = await api(`/report/proposal?runId=${encodeURIComponent(runId)}`)
+              setProposal(next.proposal)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setProposalBusy(false)
+            }
+          }
+
+          const applyProposal = async (undo) => {
+            setProposalBusy(true)
+            setError('')
+            try {
+              const target = undoTarget || proposal?.target
+              if (!target) return
+              const payload = undo
+                ? { target, undo: true }
+                : {
+                    target,
+                    before: proposal.before,
+                    after: proposal.after,
+                    note: proposal.reason,
+                    score: proposal.score,
+                  }
+              await api('/report/apply-prompt', payload)
+              setApplied(undo ? t('audit.undone') : t('audit.applied'))
+              setUndoTarget(undo ? null : target)
+              setProposal(null)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setProposalBusy(false)
+            }
+          }
+
+          useEffect(() => {
+            api('/tasks').then((next) => setTasks(next.tasks || [])).catch(() => {})
+          }, [])
+
+          useEffect(() => {
+            loadRuns(props.runId || '')
+          }, [taskId])
+
+          useEffect(() => {
+            if (view === 'stats') loadStats(false)
+          }, [view, days, taskId])
+
+          const winCell = (win) => {
+            if (!win) return h('span', { className: 'sw-win sw-win-none' }, '—')
+            const cls = win.stockHit === true ? ' sw-win-hit' : win.stockHit === false ? ' sw-win-miss' : ''
+            return h(
+              'span',
+              { className: `sw-win${cls}`, title: `方向 ${win.directionHit ? '✓' : '✗'} · 超额 ${fmtPct(win.excess)}` },
+              fmtPct(win.stockReturn),
+              h('em', null, fmtPct(win.excess)),
+            )
+          }
+
+          const decisionRows = (rows) =>
+            rows.map((row) =>
+              h(
+                'div',
+                { className: 'sw-dec-row', key: row.code },
+                h('div', { className: 'sw-dec-name' }, h('b', null, row.name || row.code), h('span', null, row.code)),
+                h('div', { className: 'sw-dec-action', 'data-action': row.action }, row.actionLabel),
+                h('div', { className: 'sw-dec-price' }, h('span', null, t('report.price')), h('b', null, fmtPrice(row.price))),
+                h('div', { className: 'sw-dec-wins' }, winCell(row.windows?.[1]), winCell(row.windows?.[3]), winCell(row.windows?.[5])),
+              ),
+            )
+
+          const statCard = (label, rate, detail, suffix = '%') =>
+            h(
+              'div',
+              { className: 'sw-stat-card' },
+              h('span', { className: 'sw-stat-label' }, label),
+              h('b', { className: 'sw-stat-value' }, `${rate === null || rate === undefined ? '—' : rate + suffix}`),
+              h('span', { className: 'sw-stat-detail' }, detail),
+            )
+
+          const auditCard = () => {
+            if (!analysis?.audit) return null
+            const audit = analysis.audit
+            const grade = audit.grade || 'pending'
+            const gradeText = grade === 'pending' ? t('audit.pending') : `${grade} ${audit.gradeLabel || ''}`
+            return h(
+              'div',
+              { className: 'sw-audit', 'data-grade': grade },
+              h(
+                'div',
+                { className: 'sw-audit-score' },
+                h('b', null, audit.score === null || audit.score === undefined ? '—' : String(audit.score)),
+                h('span', null, t('audit.score')),
+              ),
+              h(
+                'div',
+                { className: 'sw-audit-body' },
+                h(
+                  'div',
+                  { className: 'sw-audit-title' },
+                  h('b', null, `${t('audit.grade')} ${gradeText}`),
+                  h(
+                    'span',
+                    null,
+                    `${t('audit.coverage')} ${audit.coverage?.judged || 0}/${audit.coverage?.total || 0} · ${t('report.dimension.direction')} ${audit.direction?.rate ?? '—'}% · ${t('report.dimension.stock')} ${audit.stock?.rate ?? '—'}%`,
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-audit-actions' },
+                  applied ? h('span', { className: 'sw-audit-ok' }, applied) : null,
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-sm', type: 'button', disabled: proposalBusy, onClick: openProposal },
+                    proposalBusy ? t('audit.loading') : t('audit.optimize'),
+                  ),
+                  undoTarget
+                    ? h(
+                        'button',
+                        { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', disabled: proposalBusy, onClick: () => applyProposal(true) },
+                        t('audit.undo'),
+                      )
+                    : null,
+                ),
+              ),
+            )
+          }
+
+          const proposalView = () => {
+            if (!proposal) return null
+            const close = () => setProposal(null)
+            if (proposal.supported === false) {
+              return h(
+                'div',
+                { className: 'sw-proposal' },
+                h(
+                  'div',
+                  { className: 'sw-proposal-card' },
+                  h(
+                    'div',
+                    { className: 'sw-proposal-head' },
+                    h('div', null, h('b', null, t('audit.proposal')), h('span', null, t('audit.unsupported'))),
+                    h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: close, title: t('audit.cancel') }, '✕'),
+                  ),
+                  h('div', { className: 'sw-proposal-hint' }, proposal.hint || ''),
+                  h(
+                    'div',
+                    { className: 'sw-proposal-foot' },
+                    h('span', null, ''),
+                    h('button', { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: close }, t('audit.cancel')),
+                  ),
+                ),
+              )
+            }
+            const lines = proposal.diff || []
+            return h(
+              'div',
+              { className: 'sw-proposal' },
+              h(
+                'div',
+                { className: 'sw-proposal-card' },
+                h(
+                  'div',
+                  { className: 'sw-proposal-head' },
+                  h(
+                    'div',
+                    null,
+                    h('b', null, `${t('audit.proposal')} · ${proposal.target?.name || ''}`),
+                    h('span', null, proposal.reason || ''),
+                  ),
+                  h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: close, title: t('audit.cancel') }, '✕'),
+                ),
+                proposal.unchanged
+                  ? h('div', { className: 'sw-proposal-hint' }, proposal.hint || '')
+                  : h(
+                      'div',
+                      { className: 'sw-diff' },
+                      lines.map((line, index) =>
+                        h(
+                          'div',
+                          { className: `sw-diff-row sw-diff-${line.type}`, key: index },
+                          h('span', { className: 'sw-diff-mark' }, line.type === 'add' ? '+' : line.type === 'del' ? '-' : ' '),
+                          h('span', null, line.text === '' ? ' ' : line.text),
+                        ),
+                      ),
+                    ),
+                h(
+                  'div',
+                  { className: 'sw-proposal-foot' },
+                  h('span', null, proposal.unchanged ? '' : t('audit.appendOnly')),
+                  h('button', { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: close }, t('audit.cancel')),
+                  h(
+                    'button',
+                    {
+                      className: 'sw-btn sw-btn-sm sw-btn-primary',
+                      type: 'button',
+                      disabled: proposalBusy || proposal.unchanged,
+                      onClick: () => applyProposal(false),
+                    },
+                    proposalBusy ? t('audit.loading') : t('audit.confirm'),
+                  ),
+                ),
+              ),
+            )
+          }
+
+          const analysisView = () => {
+            if (busy && !analysis) return h('div', { className: 'sw-empty' }, t('report.loading'))
+            if (analysisError) return h('div', { className: 'sw-empty' }, analysisError)
+            if (!analysis) return h('div', { className: 'sw-empty' }, t('report.pick'))
+            const dir = analysis.decisions.filter((row) => row.windows?.[1])
+            const dirHit = dir.filter((row) => row.windows[1].directionHit).length
+            const stockHit = dir.filter((row) => row.windows[1].stockHit).length
+            return h(
+              'div',
+              { className: 'sw-report' },
+              h(
+                'div',
+                { className: 'sw-report-meta' },
+                h('b', null, analysis.title || ''),
+                h('span', null, `${analysis.entryDate} · ${summaryOf(analysis)}`),
+              ),
+              auditCard(),
+              h(
+                'div',
+                { className: 'sw-stat-grid' },
+                statCard(t('report.dimension.direction'), dir.length ? Math.round((dirHit / dir.length) * 100) : null, `${t('report.judged')} ${dir.length}`),
+                statCard(t('report.dimension.stock'), dir.length ? Math.round((stockHit / dir.length) * 100) : null, `${t('report.pending')} ${analysis.decisions.length - dir.length}`),
+                statCard(
+                  t('report.dimension.market'),
+                  analysis.market && analysis.market.hit !== null ? (analysis.market.hit ? 100 : 0) : null,
+                  analysis.marketCall === 'up' ? t('report.call.up') : analysis.marketCall === 'down' ? t('report.call.down') : t('report.call.none'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-dec-head' },
+                h('span', null, t('report.decisions')),
+                h('span', null, t('report.action')),
+                h('span', null, t('report.price')),
+                h('span', null, 'T+1'),
+                h('span', null, 'T+3'),
+                h('span', null, 'T+5'),
+              ),
+              analysis.decisions.length
+                ? decisionRows(analysis.decisions)
+                : h('div', { className: 'sw-empty' }, t('report.noDecisions')),
+              h('h4', { className: 'sw-sub-title' }, t('report.suggestions')),
+              (analysis.suggestions || []).length
+                ? analysis.suggestions.map((item, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-sugg', 'data-level': item.level, key: index },
+                      h('b', null, item.title),
+                      h('p', null, item.detail),
+                    ),
+                  )
+                : h('div', { className: 'sw-empty' }, t('report.noSuggestions')),
+            )
+          }
+
+          const statsView = () => {            if (!stats) return h('div', { className: 'sw-empty' }, busy ? t('report.loading') : t('report.pick'))
+            const data = stats.stats || {}
+            return h(
+              'div',
+              { className: 'sw-report' },
+              h(
+                'div',
+                { className: 'sw-report-meta' },
+                h('b', null, t('report.statsTitle')),
+                h('span', null, `${stats.analyzed}/${stats.scanned} ${t('report.runs')} · ${stats.days} ${t('report.daysUnit')}`),
+                h(
+                  'select',
+                  {
+                    className: 'sw-select sw-input-sm',
+                    value: String(days),
+                    onChange: (event) => setDays(Number(event.target.value) || 30),
+                  },
+                  [7, 30, 90].map((value) => h('option', { value: String(value), key: value }, `${value} ${t('report.daysUnit')}`)),
+                ),
+                h(
+                  'button',
+                  { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => loadStats(true) },
+                  t('report.refresh'),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-stat-grid' },
+                statCard(t('audit.score'), data.score, `${t('audit.graded')} ${data.scoredRuns || 0}`, ''),
+                statCard(t('report.dimension.direction'), data.direction?.rate, `${t('report.judged')} ${data.direction?.judged || 0}`),
+                statCard(t('report.dimension.stock'), data.stock?.rate, `${t('report.avgExcess')} ${fmtPct(data.stock?.avgExcess)}`),
+                statCard(t('report.dimension.market'), data.market?.rate, `${t('report.judged')} ${data.market?.judged || 0}`),
+              ),
+              h('h4', { className: 'sw-sub-title' }, t('report.byAction')),
+              h(
+                'div',
+                { className: 'sw-table' },
+                h('div', { className: 'sw-table-row sw-table-head' }, h('span', null, t('report.action')), h('span', null, t('report.judged')), h('span', null, t('report.dimension.direction')), h('span', null, t('report.dimension.stock')), h('span', null, t('report.avgExcess'))),
+                (data.byAction || []).map((row) =>
+                  h(
+                    'div',
+                    { className: 'sw-table-row', key: row.action },
+                    h('span', null, row.label),
+                    h('span', null, String(row.judged)),
+                    h('span', null, `${row.directionRate}%`),
+                    h('span', null, `${row.stockRate}%`),
+                    h('span', null, fmtPct(row.avgExcess)),
+                  ),
+                ),
+              ),
+              h('h4', { className: 'sw-sub-title' }, t('report.byTask')),
+              h(
+                'div',
+                { className: 'sw-table' },
+                h('div', { className: 'sw-table-row sw-table-head' }, h('span', null, t('report.task')), h('span', null, t('report.judged')), h('span', null, t('report.dimension.direction')), h('span', null, t('report.dimension.stock'))),
+                (data.byTask || []).map((row) =>
+                  h(
+                    'div',
+                    { className: 'sw-table-row', key: row.taskId },
+                    h('span', null, row.taskName || row.taskId),
+                    h('span', null, String(row.judged)),
+                    h('span', null, `${row.directionRate}%`),
+                    h('span', null, `${row.stockRate}%`),
+                  ),
+                ),
+              ),
+              h('h4', { className: 'sw-sub-title' }, t('report.suggestions')),
+              (data.suggestions || []).length
+                ? data.suggestions.map((item, index) =>
+                    h(
+                      'div',
+                      { className: 'sw-sugg', 'data-level': item.level, key: index },
+                      h('b', null, item.title),
+                      h('p', null, item.detail),
+                    ),
+                  )
+                : h('div', { className: 'sw-empty' }, t('report.noSuggestions')),
+            )
+          }
+
+          const summaryOf = (item) => (item.status === 'quiet' ? t('task.status.quiet') : item.summary || '')
+
+          const tabs = [
+            ['report', t('report.tab.report')],
+            ['review', t('report.tab.review')],
+            ['stats', t('report.tab.stats')],
+          ]
+
+          return h(
+            'div',
+            { className: 'sw-sheet', role: 'dialog', 'aria-label': t('report.title') },
+            h(
+              'div',
+              { className: 'sw-sheet-head' },
+              h(
+                'div',
+                { className: 'sw-sheet-title' },
+                h('b', null, t('report.title')),
+                h('span', null, t('report.subtitle')),
+              ),
+              h(
+                'div',
+                { className: 'sw-sheet-tools' },
+                h(
+                  'select',
+                  {
+                    className: 'sw-select sw-input-sm',
+                    value: taskId,
+                    onChange: (event) => setTaskId(event.target.value),
+                  },
+                  h('option', { value: '' }, t('report.allTasks')),
+                  tasks.map((task) => h('option', { value: task.id, key: task.id }, task.name)),
+                ),
+                h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose, title: t('report.close') }, '✕'),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'sw-sheet-body' },
+              h(
+                'div',
+                { className: 'sw-sheet-list' },
+                error ? h('div', { className: 'sw-empty' }, error) : null,
+                runs.length
+                  ? runs.map((item) =>
+                      h(
+                        'button',
+                        {
+                          className: 'sw-sheet-row',
+                          key: item.id,
+                          type: 'button',
+                          'data-active': item.id === runId,
+                          onClick: () => openRun(item.id),
+                        },
+                        h('span', { className: 'sw-sheet-row-time' }, fmtTime(item.at)),
+                        h('b', { className: 'sw-sheet-row-title' }, item.title || item.taskName || item.id),
+                        h(
+                          'span',
+                          { className: 'sw-sheet-row-sub' },
+                          h('i', { className: 'sw-dot', 'data-status': item.status || 'ok' }),
+                          `${statusText(item.status)} · ${item.taskName || ''}`,
+                        ),
+                        h('span', { className: 'sw-sheet-row-sum' }, item.summary || ''),
+                      ),
+                    )
+                  : h('div', { className: 'sw-empty' }, t('report.empty')),
+              ),
+              h(
+                'div',
+                { className: 'sw-sheet-main' },
+                h(
+                  'div',
+                  { className: 'sw-sheet-tabs' },
+                  tabs.map(([id, label]) =>
+                    h(
+                      'button',
+                      {
+                        key: id,
+                        type: 'button',
+                        className: 'sw-tabbtn sw-sheet-tab',
+                        'data-active': view === id,
+                        onClick: () => setView(id),
+                      },
+                      label,
+                    ),
+                  ),
+                ),
+                view === 'report'
+                  ? h(
+                      'div',
+                      { className: 'sw-report' },
+                      h(
+                        'div',
+                        { className: 'sw-report-meta' },
+                        h('b', null, run?.title || t('report.empty')),
+                        h('span', null, run ? `${fmtTime(run.at)} · ${statusText(run.status)}` : ''),
+                      ),
+                      run
+                        ? h('pre', { className: 'sw-run-pre' }, run.output || '')
+                        : h('div', { className: 'sw-empty' }, t('report.pick')),
+                    )
+                  : view === 'review'
+                    ? analysisView()
+                    : statsView(),
+              ),
+            ),
+            proposalView(),
+          )
+        }
+
+        function CatalogPage(props) {
+          const kind = props.kind
+          const items = props.items || []
+          const ruleCatalog = props.ruleCatalog || []
+          const sections = props.sectionCatalog || []
+          const [editing, setEditing] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [note, setNote] = useState('')
+          const [test, setTest] = useState(null)
+          const [confirmId, setConfirmId] = useState('')
+          const [genOpen, setGenOpen] = useState(false)
+          const [genPrompt, setGenPrompt] = useState('')
+          const [genBusy, setGenBusy] = useState(false)
+          const [models, setModels] = useState({ providers: [], default: null })
+
+          useEffect(() => {
+            if (kind !== 'agents') return
+            let alive = true
+            api('/llm/models')
+              .then((data) => {
+                if (alive) setModels({ providers: data.providers || [], default: data.default || null })
+              })
+              .catch(() => {})
+            return () => {
+              alive = false
+            }
+          }, [kind])
+
+          const spec = {
+            rules: { title: t('catalog.rules'), save: '/rule-sets/save', del: '/rule-sets/delete', test: '/rule-sets/test' },
+            agents: { title: t('catalog.agents'), save: '/agents/save', del: '/agents/delete', test: '/agents/test' },
+            output: { title: t('catalog.outputs'), save: '/output-templates/save', del: '/output-templates/delete', test: '' },
+          }[kind]
+
+          const patch = (changes) => setEditing((current) => (current ? { ...current, ...changes } : current))
+
+          const startNew = () => {
+            if (kind === 'rules') {
+              const first = ruleCatalog[0]
+              setEditing({
+                name: '',
+                description: '',
+                rules: [
+                  {
+                    kind: first?.id || 'price-jump',
+                    name: first?.name || '价格异动',
+                    params: {},
+                    data: [...(first?.data || [])],
+                    enabled: true,
+                  },
+                ],
+              })
+            } else if (kind === 'agents') {
+              setEditing({
+                name: '',
+                description: '',
+                provider: models.default?.provider || '',
+                model: models.default?.model || '',
+                temperature: 0.4,
+                maxTokens: 1600,
+                system: '',
+                prompt: '现在是 {{date}} {{time}}。\n【指数】{{indices}}\n【涨跌家数】{{breadth}}\n【自选】{{stocks}}\n【信号】{{signals}}\n请逐只给出动作与理由。',
+              })
+            } else {
+              setEditing({ name: '', description: '', format: 'markdown', sections: ['summary', 'market', 'stocks', 'signals', 'discipline'] })
+            }
+            setTest(null)
+            setError('')
+            setNote('')
+          }
+
+          const startEdit = (item) => {
+            const copy = JSON.parse(JSON.stringify(item))
+            if (copy.builtin) {
+              copy.id = ''
+              copy.builtin = false
+              copy.name = `${copy.name} · ${t('catalog.custom')}`
+            }
+            setEditing(copy)
+            setTest(null)
+            setError('')
+            setNote('')
+          }
+
+          const save = async () => {
+            if (!editing || busy) return false
+            setBusy(true)
+            setError('')
+            setNote('')
+            try {
+              if (!editing.name.trim()) throw new Error(t('catalog.nameRequired'))
+              const body =
+                kind === 'rules'
+                  ? { ruleSet: editing }
+                  : kind === 'agents'
+                    ? { agent: editing }
+                    : { template: editing }
+              const data = await api(spec.save, body)
+              const saved = data.ruleSet || data.agent || data.template
+              if (saved) setEditing(JSON.parse(JSON.stringify(saved)))
+              setNote(t('catalog.saved'))
+              if (props.onReload) await props.onReload()
+              return saved
+            } catch (err) {
+              setError(err.message)
+              return null
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const remove = async (id) => {
+            setBusy(true)
+            setError('')
+            try {
+              await api(spec.del, { id })
+              setNote(t('catalog.deleted'))
+              setConfirmId('')
+              if (editing && editing.id === id) setEditing(null)
+              if (props.onReload) await props.onReload()
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const runTest = async () => {
+            if (kind === 'output') {
+              if (!editing) return
+              setBusy(true)
+              setError('')
+              try {
+                const data = await api('/output-templates/preview', { template: editing })
+                setTest({ preview: data.preview })
+              } catch (err) {
+                setError(err.message)
+              } finally {
+                setBusy(false)
+              }
+              return
+            }
+            const saved = await save()
+            if (!saved || !saved.id) return
+            setBusy(true)
+            setError('')
+            try {
+              const data = await api(spec.test, { id: saved.id })
+              setTest(data)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const generate = async () => {
+            if (!genPrompt.trim()) return
+            setGenBusy(true)
+            setError('')
+            try {
+              const data = await api('/orchestrate/generate', { kind, prompt: genPrompt.trim() })
+              setEditing(JSON.parse(JSON.stringify(data.draft)))
+              setGenOpen(false)
+              setGenPrompt('')
+              setNote(t('catalog.aiDone'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setGenBusy(false)
+            }
+          }
+
+          const kindOf = (id) => ruleCatalog.find((item) => item.id === id) || null
+
+          const promptBlocksOf = (text) => {
+            const map = props.collectDeps?.prompts || {}
+            const set = new Set()
+            for (const [variable, blocks] of Object.entries(map)) {
+              if (!String(text || '').includes(variable)) continue
+              for (const block of blocks) set.add(block)
+            }
+            return [...set]
+          }
+          const blockName = (id) => (props.collectBlocks || []).find((item) => item.id === id)?.name || id
+
+          const patchRule = (index, changes) =>
+            setEditing((current) => {
+              if (!current) return current
+              const rules = current.rules.slice()
+              rules[index] = { ...rules[index], ...changes }
+              return { ...current, rules }
+            })
+
+          const changeRuleKind = (index, nextKind) => {
+            const meta = kindOf(nextKind)
+            const params = {}
+            for (const field of meta?.params || []) params[field.key] = field.default
+            patchRule(index, { kind: nextKind, name: meta?.name || nextKind, params, data: [...(meta?.data || [])] })
+          }
+
+          const toggleData = (list, id, checked) => {
+            const next = new Set(list || [])
+            if (checked) next.add(id)
+            else next.delete(id)
+            return [...next]
+          }
+
+          const moveRule = (index, delta) =>
+            setEditing((current) => {
+              if (!current) return current
+              const rules = current.rules.slice()
+              const target = index + delta
+              if (target < 0 || target >= rules.length) return current
+              const [item] = rules.splice(index, 1)
+              rules.splice(target, 0, item)
+              return { ...current, rules }
+            })
+
+          const rulesEditor = () =>
+            h(
+              'div',
+              {},
+              ...(editing.rules || []).map((rule, index) => {
+                const meta = kindOf(rule.kind)
+                return h(
+                  'div',
+                  { className: 'sw-rule-row', key: `${rule.kind}-${index}`, title: meta?.description || rule.name || '' },
+                  h('span', { className: 'sw-rule-order' }, index + 1),
+                  h(
+                    'select',
+                    {
+                      className: 'sw-input sw-select sw-rule-kind',
+                      value: rule.kind,
+                      onChange: (event) => changeRuleKind(index, event.target.value),
+                    },
+                    ...ruleCatalog.map((item) => h('option', { value: item.id, key: item.id }, item.name || item.label || item.id)),
+                    !ruleCatalog.some((item) => item.id === rule.kind)
+                      ? h('option', { value: rule.kind, key: `fallback-${rule.kind}` }, rule.name || rule.kind)
+                      : null,
+                  ),
+                  ...((meta?.params || []).map((field) =>
+                    h(
+                      'label',
+                      { className: 'sw-rule-field', key: field.key },
+                      h('span', { className: 'sw-rule-field-label' }, field.label),
+                      field.type === 'select'
+                        ? h(
+                            'select',
+                            {
+                              className: 'sw-input sw-input-sm',
+                              value: rule.params?.[field.key] ?? field.default,
+                              onChange: (event) => patchRule(index, { params: { ...rule.params, [field.key]: event.target.value } }),
+                            },
+                            ...(field.options || []).map((option) => h('option', { value: option.value, key: option.value }, option.label)),
+                          )
+                        : h('input', {
+                            className: 'sw-input sw-input-sm sw-rule-value',
+                            type: field.type === 'number' ? 'number' : 'text',
+                            value: rule.params?.[field.key] ?? field.default,
+                            title: field.label,
+                            onChange: (event) =>
+                              patchRule(index, {
+                                params: { ...rule.params, [field.key]: field.type === 'number' ? Number(event.target.value) : event.target.value },
+                              }),
+                          }),
+                    ),
+                  )),
+                  h(
+                    'div',
+                    { className: 'sw-rule-data' },
+                    h('span', { className: 'sw-rule-field-label', title: t('catalog.ruleDataHint') }, t('catalog.ruleData')),
+                    ...(props.collectBlocks || []).map((block) =>
+                      h(
+                        'label',
+                        { className: 'sw-check sw-check-sm', key: block.id, title: block.description },
+                        h('input', {
+                          type: 'checkbox',
+                          checked: (rule.data ?? meta?.data ?? []).includes(block.id),
+                          onChange: (event) => patchRule(index, { data: toggleData(rule.data ?? meta?.data, block.id, event.target.checked) }),
+                        }),
+                        block.name,
+                      ),
+                    ),
+                  ),
+                  h(
+                    'label',
+                    { className: 'sw-check' },
+                    h('input', {
+                      type: 'checkbox',
+                      checked: rule.enabled !== false,
+                      onChange: (event) => patchRule(index, { enabled: event.target.checked }),
+                    }),
+                    t('catalog.enabled'),
+                  ),
+                  h('button', { type: 'button', className: 'sw-btn sw-btn-sm sw-btn-ghost sw-icon-btn', title: t('catalog.up'), onClick: () => moveRule(index, -1) }, '↑'),
+                  h('button', { type: 'button', className: 'sw-btn sw-btn-sm sw-btn-ghost sw-icon-btn', title: t('catalog.down'), onClick: () => moveRule(index, 1) }, '↓'),
+                  h(
+                    'button',
+                    {
+                      type: 'button',
+                      className: 'sw-btn sw-btn-sm sw-btn-ghost sw-icon-btn',
+                      title: t('catalog.remove'),
+                      onClick: () => patch({ rules: editing.rules.filter((_, i) => i !== index) }),
+                    },
+                    '✕',
+                  ),
+                  meta?.description ? h('div', { className: 'sw-rule-desc' }, meta.description) : null,
+                )
+              }),
+              h(
+                'button',
+                {
+                  type: 'button',
+                  className: 'sw-btn',
+                  onClick: () => {
+                    const first = kindOf('price-jump') || ruleCatalog[0]
+                    patch({
+                      rules: [
+                        ...(editing.rules || []),
+                        { kind: first?.id || 'price-jump', name: first?.name || '价格异动', params: {}, data: [...(first?.data || [])], enabled: true },
+                      ],
+                    })
+                  },
+                },
+                `+ ${t('catalog.addRule')}`,
+              ),
+            )
+
+          const agentEditor = () => {
+            const providers = models.providers || []
+            const current = providers.find((item) => item.id === editing.provider)
+            return h(
+              'div',
+              {},
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.provider')),
+                h(
+                  'select',
+                  {
+                    className: 'sw-input sw-select',
+                    value: editing.provider || '',
+                    onChange: (event) => patch({ provider: event.target.value, model: '' }),
+                  },
+                  h('option', { value: '' }, t('task.providerPick')),
+                  ...providers.map((item) => h('option', { value: item.id, key: item.id }, item.name)),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.model')),
+                h(
+                  'select',
+                  {
+                    className: 'sw-input sw-select',
+                    value: editing.model || '',
+                    onChange: (event) => patch({ model: event.target.value }),
+                  },
+                  h('option', { value: '' }, t('task.modelPick')),
+                  ...(current?.models || []).map((item) => h('option', { value: item.id, key: item.id }, item.name)),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.temp')),
+                h('input', {
+                  className: 'sw-input sw-input-sm',
+                  type: 'number',
+                  step: '0.1',
+                  min: '0',
+                  max: '1.5',
+                  value: editing.temperature,
+                  onChange: (event) => patch({ temperature: Number(event.target.value) }),
+                }),
+                h('span', { className: 'sw-settings-label' }, t('catalog.maxTokens')),
+                h('input', {
+                  className: 'sw-input sw-input-sm',
+                  type: 'number',
+                  min: '200',
+                  max: '8000',
+                  value: editing.maxTokens,
+                  onChange: (event) => patch({ maxTokens: Number(event.target.value) }),
+                }),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row sw-col' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.system')),
+                h('textarea', {
+                  className: 'sw-ta',
+                  rows: 4,
+                  value: editing.system || '',
+                  onChange: (event) => patch({ system: event.target.value }),
+                }),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row sw-col' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.prompt')),
+                h('textarea', {
+                  className: 'sw-ta',
+                  rows: 10,
+                  value: editing.prompt || '',
+                  onChange: (event) => patch({ prompt: event.target.value }),
+                }),
+                h(
+                  'div',
+                  { className: 'sw-var-list' },
+                  ...(props.promptVariables || []).map((variable) =>
+                    h(
+                      'button',
+                      {
+                        key: variable,
+                        type: 'button',
+                        className: 'sw-var',
+                        onClick: () => patch({ prompt: `${editing.prompt || ''}${editing.prompt ? ' ' : ''}${variable}` }),
+                      },
+                      variable,
+                    ),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-hint' },
+                  `${t('catalog.promptData')}：${promptBlocksOf(`${editing.system || ''}\n${editing.prompt || ''}`).map(blockName).join('、') || '—'}`,
+                ),
+              ),
+            )
+          }
+
+          const outputEditor = () =>
+            h(
+              'div',
+              {},
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.format')),
+                h(
+                  'select',
+                  {
+                    className: 'sw-input sw-select',
+                    value: editing.format,
+                    onChange: (event) => patch({ format: event.target.value }),
+                  },
+                  h('option', { value: 'markdown' }, 'Markdown'),
+                  h('option', { value: 'html' }, 'HTML'),
+                  h('option', { value: 'text' }, t('catalog.text')),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row sw-col' },
+                h('span', { className: 'sw-settings-label' }, t('catalog.sections')),
+                h(
+                  'div',
+                  { className: 'sw-checks' },
+                  ...sections.map((section) =>
+                    h(
+                      'label',
+                      { className: 'sw-check', key: section.id },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: (editing.sections || []).includes(section.id),
+                        onChange: (event) => {
+                          const list = editing.sections || []
+                          patch({ sections: event.target.checked ? [...list, section.id] : list.filter((id) => id !== section.id) })
+                        },
+                      }),
+                      section.name,
+                    ),
+                  ),
+                ),
+              ),
+            )
+
+          const editor = () =>
+            editing
+              ? h(
+                  'div',
+                  { className: 'sw-catalog-editor' },
+                  h(
+                    'div',
+                    { className: 'sw-settings-row' },
+                    h('span', { className: 'sw-settings-label' }, t('catalog.name')),
+                    h('input', {
+                      className: 'sw-input',
+                      value: editing.name,
+                      placeholder: t('catalog.name'),
+                      onChange: (event) => patch({ name: event.target.value }),
+                    }),
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-settings-row' },
+                    h('span', { className: 'sw-settings-label' }, t('catalog.desc')),
+                    h('input', {
+                      className: 'sw-input',
+                      value: editing.description || '',
+                      placeholder: t('catalog.desc'),
+                      onChange: (event) => patch({ description: event.target.value }),
+                    }),
+                  ),
+                  kind === 'rules' ? rulesEditor() : kind === 'agents' ? agentEditor() : outputEditor(),
+                  error ? h('div', { className: 'sw-error' }, error) : null,
+                  note ? h('div', { className: 'sw-note' }, note) : null,
+                  h(
+                    'div',
+                    { className: 'sw-import-foot' },
+                    h('button', { type: 'button', className: 'sw-btn primary', disabled: busy, onClick: save }, busy ? t('catalog.saving') : t('catalog.save')),
+                    h('button', { type: 'button', className: 'sw-btn', disabled: busy, onClick: runTest }, kind === 'output' ? t('catalog.preview') : t('catalog.test')),
+                    editing.id
+                      ? h(
+                          'button',
+                          {
+                            type: 'button',
+                            className: 'sw-btn',
+                            onClick: () => setConfirmId(confirmId === editing.id ? '' : editing.id),
+                          },
+                          t('catalog.delete'),
+                        )
+                      : null,
+                    h('button', { type: 'button', className: 'sw-btn', onClick: () => setEditing(null) }, t('catalog.cancel')),
+                  ),
+                  confirmId && editing.id === confirmId
+                    ? h(
+                        'div',
+                        { className: 'sw-error' },
+                        t('catalog.confirmDelete'),
+                        h('button', { type: 'button', className: 'sw-btn', onClick: () => remove(editing.id) }, t('catalog.confirm')),
+                      )
+                    : null,
+                )
+              : null
+
+          const testView = () => {
+            if (!test) return null
+            if (test.preview) {
+              return h(
+                'div',
+                { className: 'sw-card' },
+                h('div', { className: 'sw-card-title' }, t('catalog.preview')),
+                h('pre', { className: 'sw-run-pre' }, test.preview.output || ''),
+              )
+            }
+            if (test.text) {
+              return h('div', { className: 'sw-card' }, h('div', { className: 'sw-card-title' }, t('catalog.testResult')), h('pre', { className: 'sw-run-pre' }, test.text))
+            }
+            return h(
+              'div',
+              { className: 'sw-card' },
+              h('div', { className: 'sw-card-title' }, t('catalog.testResult')),
+              h(
+                'div',
+                { className: 'sw-hint' },
+                `${t('catalog.stocks')} ${test.stocks ?? test.summary?.stocks ?? 0}`,
+              ),
+              ...(test.triggers || []).slice(0, 8).map((line, index) => h('div', { className: 'sw-hint', key: index }, `• ${line}`)),
+              ...(test.signals || []).slice(0, 8).map((signal, index) => h('div', { className: 'sw-hint', key: `s${index}` }, `• ${signal.title}`)),
+            )
+          }
+
+          return h(
+            'div',
+            { className: 'sw-catalog' },
+            h(
+              'div',
+              { className: 'sw-catalog-head' },
+              h('div', { className: 'sw-catalog-title' }, spec.title),
+              h('button', { type: 'button', className: 'sw-btn', onClick: () => setGenOpen(!genOpen) }, t('catalog.aiGen')),
+              h('button', { type: 'button', className: 'sw-btn primary', onClick: startNew }, `+ ${t('catalog.new')}`),
+            ),
+            genOpen
+              ? h(
+                  'div',
+                  { className: 'sw-card' },
+                  h('div', { className: 'sw-card-title' }, t('catalog.aiGen')),
+                  h('div', { className: 'sw-hint' }, t('catalog.aiHint')),
+                  h('textarea', {
+                    className: 'sw-ta',
+                    rows: 3,
+                    value: genPrompt,
+                    placeholder: t('catalog.aiPlaceholder'),
+                    onChange: (event) => setGenPrompt(event.target.value),
+                  }),
+                  h(
+                    'div',
+                    { className: 'sw-import-foot' },
+                    h('button', { type: 'button', className: 'sw-btn primary', disabled: genBusy, onClick: generate }, genBusy ? t('catalog.generating') : t('catalog.generate')),
+                    h('button', { type: 'button', className: 'sw-btn', onClick: () => setGenOpen(false) }, t('catalog.cancel')),
+                  ),
+                )
+              : null,
+            h(
+              'div',
+              { className: 'sw-catalog-body' },
+              h(
+                'div',
+                { className: 'sw-catalog-list' },
+                items.length
+                  ? items.map((item) =>
+                      h(
+                        'button',
+                        {
+                          type: 'button',
+                          key: item.id,
+                          className: 'sw-catalog-item',
+                          'data-active': editing && editing.id === item.id ? 'true' : 'false',
+                          onClick: () => startEdit(item),
+                        },
+                        h('span', { className: 'sw-catalog-name' }, item.name),
+                        item.builtin ? h('span', { className: 'sw-badge' }, t('catalog.builtin')) : null,
+                        h('span', { className: 'sw-catalog-sub' }, item.description || item.id),
+                      ),
+                    )
+                  : h('div', { className: 'sw-hint' }, t('catalog.empty')),
+              ),
+              h('div', { className: 'sw-catalog-main' }, editor(), testView()),
+            ),
+          )
+        }
+
+        function TaskPanel(props) {
+          const tasks = props.tasks || []
+          const types = props.types || []
+          const [draft, setDraft] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [result, setResult] = useState(null)
+          const [confirmDelete, setConfirmDelete] = useState(null)
+          const [historyOpen, setHistoryOpen] = useState(false)
+          const [historyTaskId, setHistoryTaskId] = useState('')
+          const [historyRuns, setHistoryRuns] = useState([])
+          const [historyBusy, setHistoryBusy] = useState(false)
+          const [runDetail, setRunDetail] = useState(null)
+          const [templates, setTemplates] = useState({ rules: [], prompts: [] })
+          const [models, setModels] = useState({ providers: [], default: null, available: true })
+          const [modelsNote, setModelsNote] = useState('')
+          const [modelBusy, setModelBusy] = useState(false)
+          const [saveTplOpen, setSaveTplOpen] = useState(false)
+          const [tplName, setTplName] = useState('')
+          const [tplNote, setTplNote] = useState('')
+
+          const SCHEDULE_MODES = ['cron', 'interval', 'times']
+          const DAY_SCOPES = ['all', 'weekday', 'trading']
+          const DEFAULT_TIMES = '09:40,10:30,13:10,14:30,15:40'
+
+          const CHANNEL_ORDER = ['dingtalk', 'wecom', 'feishu', 'bark', 'serverchan', 'pushplus', 'telegram', 'webhook']
+          const pushSettings = props.push || {}
+          const channelVerified = (id) => Boolean(id) && pushSettings.channels?.[id]?.verified === true
+          const channelName = (id) => t(`push.channel.${id}`)
+          const verifiedChannels = CHANNEL_ORDER.filter(channelVerified)
+          const globalChannel = pushSettings.channel || ''
+          const globalVerified = channelVerified(globalChannel)
+
+          const statusLabel = (run) => t(`task.status.${run.status || (run.ok ? 'ok' : 'error')}`)
+          const triggerLabel = (run) => {
+            const trigger = String(run.trigger || '')
+            if (trigger === '手动触发') return t('task.trigger.manual')
+            if (trigger === '异动触发') return t('task.trigger.jump')
+            if (trigger === 'quiet') return t('task.trigger.quiet')
+            if (trigger.startsWith('关键时点')) return `${t('task.trigger.key')} ${trigger.slice(5)}`
+            if (!trigger) return t('task.trigger.scheduled')
+            return trigger
+          }
+
+          const typeOf = (id) => types.find((type) => type.id === id)
+          const defaultsFor = (type) => {
+            const params = {}
+            for (const field of type?.params || []) if (field.default !== undefined) params[field.key] = field.default
+            return params
+          }
+          const fmtTime = (ts) => (ts ? new Date(ts).toLocaleString() : t('task.never'))
+          const splitTimes = (text) =>
+            String(text || '')
+              .split(/[\s,，;；]+/)
+              .map((item) => item.trim())
+              .filter((item) => /^([01]?\d|2[0-3]):[0-5]\d$/.test(item))
+
+          async function loadTemplates() {
+            try {
+              const data = await api('/templates')
+              setTemplates({ rules: data.rules || [], prompts: data.prompts || [] })
+            } catch (err) {
+              /* templates are optional; the editor still works without them */
+            }
+          }
+
+          async function loadModels(force) {
+            setModelBusy(true)
+            try {
+              const data = await api(`/llm/models${force ? '?force=1' : ''}`)
+              setModels({ providers: data.providers || [], default: data.default || null, available: data.available !== false })
+              setModelsNote(data.available === false ? data.error || t('task.llmUnavailable') : '')
+            } catch (err) {
+              setModelsNote(err.message)
+            } finally {
+              setModelBusy(false)
+            }
+          }
+
+          useEffect(() => {
+            loadTemplates()
+            loadModels(false)
+          }, [])
+
+          function scheduleOf(task) {
+            const raw = task && task.schedule && typeof task.schedule === 'object' ? task.schedule : {}
+            return {
+              mode: SCHEDULE_MODES.includes(raw.mode) ? raw.mode : 'cron',
+              cron: raw.cron || task?.cron || '0 9 * * 1-5',
+              everyMin: Number(raw.everyMin) > 0 ? Number(raw.everyMin) : 10,
+              from: raw.from || '09:00',
+              to: raw.to || '16:00',
+              times: Array.isArray(raw.times) && raw.times.length ? raw.times.slice() : splitTimes(DEFAULT_TIMES),
+              days: DAY_SCOPES.includes(raw.days) ? raw.days : 'weekday',
+            }
+          }
+
+          const COLLECT_DEFAULT = ['quotes', 'indices', 'breadth', 'market']
+          const pipelineOf = (task) => {
+            const raw = task && task.pipeline && typeof task.pipeline === 'object' ? task.pipeline : {}
+            const analyze = raw.analyze || {}
+            return {
+              collect: {
+                blocks: Array.isArray(raw.collect?.blocks) && raw.collect.blocks.length ? raw.collect.blocks.slice() : COLLECT_DEFAULT.slice(),
+              },
+              analyze: {
+                mode: ['rule', 'agent', 'both'].includes(analyze.mode) ? analyze.mode : 'rule',
+                ruleSetId: analyze.ruleSetId || 'rs-intraday',
+                agentId: analyze.agentId || 'agent-trader',
+              },
+              output: {
+                templateId: raw.output?.templateId || 'ot-markdown',
+                templates: {
+                  panel: raw.output?.templates?.panel || '',
+                  push: raw.output?.templates?.push || '',
+                  file: raw.output?.templates?.file || '',
+                  webhook: raw.output?.templates?.webhook || '',
+                },
+                html: raw.output?.html !== false,
+              },
+            }
+          }
+
+          const startNew = () => {
+            const type = types.find((entry) => entry.id === 'flow') || types[0]
+            if (!type) return
+            setDraft({
+              name: '',
+              type: type.id,
+              pipeline: pipelineOf(null),
+              schedule: scheduleOf(null),
+              timesText: DEFAULT_TIMES,
+              params: defaultsFor(type),
+              outputs: ['panel', 'push'],
+              notifyChannel: '',
+              provider: models.default?.provider || '',
+              model: models.default?.model || '',
+              promptTemplate: '',
+              prompt: '',
+              system: '',
+              webhookUrl: '',
+              enabled: true,
+            })
+            setResult(null)
+            setError('')
+            setTplNote('')
+          }
+
+          const startEdit = (task) => {
+            const schedule = scheduleOf(task)
+            setDraft({
+              ...task,
+              pipeline: pipelineOf(task),
+              schedule,
+              timesText: (schedule.times || []).join(','),
+              params: { ...(task.params || {}) },
+              outputs: (task.outputs || ['panel']).slice(),
+              notifyChannel: task.notifyChannel || '',
+              provider: task.provider || models.default?.provider || '',
+              model: task.model || models.default?.model || '',
+              promptTemplate: task.promptTemplate || '',
+              prompt: task.prompt || '',
+              system: task.system || '',
+            })
+            setResult(null)
+            setError('')
+            setTplNote('')
+          }
+
+          const patchDraft = (patch) => setDraft((current) => (current ? { ...current, ...patch } : current))
+          const patchSchedule = (patch) =>
+            setDraft((current) => (current ? { ...current, schedule: { ...current.schedule, ...patch } } : current))
+          const patchParam = (key, value) =>
+            setDraft((current) => (current ? { ...current, params: { ...current.params, [key]: value } } : current))
+          const toggleOutput = (output, checked) =>
+            setDraft((current) => {
+              if (!current) return current
+              const outputs = checked
+                ? [...new Set([...(current.outputs || []), output])]
+                : (current.outputs || []).filter((item) => item !== output)
+              return { ...current, outputs }
+            })
+
+          const patchPipeline = (group, patch) =>
+            setDraft((current) =>
+              current ? { ...current, pipeline: { ...current.pipeline, [group]: { ...current.pipeline[group], ...patch } } } : current,
+            )
+          const toggleBlock = (id, checked) =>
+            setDraft((current) => {
+              if (!current) return current
+              const blocks = checked
+                ? [...new Set([...(current.pipeline.collect.blocks || []), id])]
+                : (current.pipeline.collect.blocks || []).filter((item) => item !== id)
+              return { ...current, pipeline: { ...current.pipeline, collect: { blocks } } }
+            })
+
+          const changeType = (id) => {
+            const type = typeOf(id)
+            if (!type) return
+            patchDraft({ type: id, params: defaultsFor(type) })
+          }
+
+          const applyRuleTemplate = (id) => {
+            const template = templates.rules.find((item) => item.id === id)
+            if (!template) return
+            const times = splitTimes(template.params?.times)
+            setDraft((current) =>
+              current
+                ? {
+                    ...current,
+                    params: { ...current.params, ...(template.params || {}) },
+                    timesText: times.length ? times.join(',') : current.timesText,
+                    schedule: { ...current.schedule, times: times.length ? times : current.schedule.times },
+                  }
+                : current,
+            )
+          }
+
+          const applyPromptTemplate = (id) => {
+            const template = templates.prompts.find((item) => item.id === id)
+            setDraft((current) =>
+              current
+                ? {
+                    ...current,
+                    promptTemplate: id,
+                    prompt: template ? template.prompt : current.prompt,
+                    system: template ? template.system : current.system,
+                  }
+                : current,
+            )
+            setSaveTplOpen(false)
+            setTplNote('')
+          }
+
+          const savePromptTemplate = async () => {
+            if (!draft) return
+            if (!tplName.trim()) {
+              setTplNote(t('task.tplNameRequired'))
+              return
+            }
+            if (!draft.prompt.trim()) {
+              setTplNote(t('task.promptRequired'))
+              return
+            }
+            try {
+              const next = await api('/templates/save', {
+                key: 'prompts',
+                template: {
+                  name: tplName.trim(),
+                  description: t('task.savedFromTask'),
+                  system: draft.system,
+                  prompt: draft.prompt,
+                },
+              })
+              setTemplates({ rules: next.rules || [], prompts: next.prompts || [] })
+              patchDraft({ promptTemplate: next.template?.id || draft.promptTemplate })
+              setTplName('')
+              setSaveTplOpen(false)
+              setTplNote(t('task.tplSaved'))
+            } catch (err) {
+              setTplNote(err.message)
+            }
+          }
+
+          const removeTemplate = async (id) => {
+            try {
+              const next = await api('/templates/delete', { key: 'prompts', id })
+              setTemplates({ rules: next.rules || [], prompts: next.prompts || [] })
+              if (draft?.promptTemplate === id) patchDraft({ promptTemplate: '' })
+              setTplNote(t('task.tplDeleted'))
+            } catch (err) {
+              setTplNote(err.message)
+            }
+          }
+
+          const save = async () => {
+            if (!draft || busy) return
+            setBusy(true)
+            setError('')
+            try {
+              const times = splitTimes(draft.timesText)
+              const schedule = { ...draft.schedule, times }
+              if (schedule.mode === 'times' && times.length === 0) throw new Error(t('task.timesRequired'))
+              if (schedule.mode === 'interval' && !(Number(schedule.everyMin) > 0)) throw new Error(t('task.everyRequired'))
+              if (draft.notifyChannel && !channelVerified(draft.notifyChannel)) throw new Error(t('task.channelUnverified'))
+              const payload = {
+                ...draft,
+                schedule,
+                cron: schedule.cron,
+                params: { ...draft.params },
+              }
+              if (payload.type === 'flow') payload.pipeline = draft.pipeline
+              if (payload.type === 'intraday-watch' && schedule.mode === 'times') {
+                payload.params.times = times.join(',')
+              }
+              delete payload.timesText
+              const next = await api('/tasks/save', { task: payload })
+              props.onChanged(next)
+              setDraft(null)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const run = async (id) => {
+            if (busy) return
+            setBusy(true)
+            setError('')
+            setResult(null)
+            try {
+              const next = await api('/tasks/run', { id })
+              props.onChanged(next)
+              const outcome = next.taskResult
+              if (outcome?.ok) setResult({ ...outcome.report, runId: outcome.run?.id })
+              else setError(outcome?.error || t('task.runFail'))
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const openReport = async (runId) => {
+            if (props.onOpenReport) {
+              props.onOpenReport(runId)
+              return
+            }
+            try {
+              const next = await api(`/tasks/report?id=${encodeURIComponent(runId)}`)
+              if (next.report) setResult(next.report)
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const openHistory = async (taskId = '') => {
+            setHistoryOpen(true)
+            setHistoryTaskId(taskId)
+            setRunDetail(null)
+            setHistoryBusy(true)
+            setError('')
+            try {
+              const query = `/tasks/runs?limit=50${taskId ? `&taskId=${encodeURIComponent(taskId)}` : ''}`
+              const next = await api(query)
+              setHistoryRuns(next.runs || [])
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setHistoryBusy(false)
+            }
+          }
+
+          const openRun = async (runId) => {
+            try {
+              const next = await api(`/tasks/run?id=${encodeURIComponent(runId)}`)
+              if (next.run) setRunDetail(next.run)
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const closeHistory = () => {
+            setHistoryOpen(false)
+            setRunDetail(null)
+            setHistoryRuns([])
+          }
+
+          const toggleTask = async (task) => {
+            try {
+              const next = await api('/tasks/toggle', { id: task.id, enabled: !task.enabled })
+              props.onChanged(next)
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const remove = async (id) => {
+            setConfirmDelete(null)
+            try {
+              const next = await api('/tasks/delete', { id })
+              props.onChanged(next)
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const renderField = (field) => {
+            if (field.when && draft.params[field.when.key] !== field.when.equals) return null
+            if (field.key === 'times' && draft.schedule.mode === 'times') return null
+            const value = draft.params[field.key]
+            if (field.type === 'boolean') {
+              return h(
+                'label',
+                { className: 'sw-check', key: field.key },
+                h('input', {
+                  type: 'checkbox',
+                  checked: value === true,
+                  onChange: (event) => patchParam(field.key, event.target.checked),
+                }),
+                h('span', {}, field.label),
+              )
+            }
+            if (field.type === 'select') {
+              return h(
+                'div',
+                { className: 'sw-settings-row', key: field.key },
+                h('span', { className: 'sw-settings-label' }, field.label),
+                h(
+                  'select',
+                  {
+                    className: 'sw-input sw-select',
+                    value: value ?? '',
+                    onChange: (event) => patchParam(field.key, event.target.value),
+                  },
+                  ...(field.options || []).map((option) =>
+                    h('option', { value: option.value, key: option.value }, option.label),
+                  ),
+                ),
+              )
+            }
+            return h(
+              'div',
+              { className: 'sw-settings-row', key: field.key },
+              h('span', { className: 'sw-settings-label' }, field.label),
+              h('input', {
+                className: 'sw-input',
+                type: field.type === 'number' ? 'number' : 'text',
+                value: value ?? '',
+                placeholder: field.placeholder || '',
+                onChange: (event) =>
+                  patchParam(field.key, field.type === 'number' ? Number(event.target.value) : event.target.value),
+              }),
+            )
+          }
+
+
+          const lbl = (text, hint) =>
+            h(
+              'span',
+              { className: 'sw-settings-label', title: hint || undefined },
+              text,
+              hint ? h('span', { className: 'sw-label-q' }, 'ⓘ') : null,
+            )
+
+          const autoBlocks = () => {
+            const deps = props.collectDeps || {}
+            const promptMap = deps.prompts || {}
+            const catalog = props.ruleCatalog || []
+            const pipeline = draft.pipeline
+            const mode = pipeline.analyze.mode
+            const reasons = {}
+            const add = (block, why) => {
+              if (!block) return
+              if (!reasons[block]) reasons[block] = []
+              if (!reasons[block].includes(why)) reasons[block].push(why)
+            }
+            if (mode !== 'agent') {
+              const ruleSet = (props.ruleSets || []).find((item) => item.id === pipeline.analyze.ruleSetId)
+              for (const rule of ruleSet?.rules || []) {
+                if (rule.enabled === false) continue
+                const meta = catalog.find((item) => item.id === rule.kind)
+                for (const block of rule.data ?? meta?.data ?? []) add(block, rule.name || rule.kind)
+              }
+            }
+            if (mode !== 'rule') {
+              const agent = (props.agents || []).find((item) => item.id === pipeline.analyze.agentId)
+              const text = `${agent?.system || ''}\n${agent?.prompt || ''}`
+              for (const [variable, list] of Object.entries(promptMap)) {
+                if (!text.includes(variable)) continue
+                for (const block of list) add(block, variable)
+              }
+            }
+            for (const block of COLLECT_DEFAULT) add(block, t('task.baseData'))
+            return reasons
+          }
+
+          const renderPipeline = () => {
+            const ruleSets = props.ruleSets || []
+            const agents = props.agents || []
+            const outputTemplates = props.outputTemplates || []
+            const blocks = props.collectBlocks || []
+            const nameOf = Object.fromEntries(blocks.map((block) => [block.id, block.name]))
+            const pipeline = draft.pipeline
+            const mode = pipeline.analyze.mode
+            const activeRuleSet = ruleSets.find((item) => item.id === pipeline.analyze.ruleSetId) || null
+            const blockIds = pipeline.collect.blocks || []
+            const auto = autoBlocks()
+            const autoIds = Object.keys(auto)
+            const added = autoIds.filter((id) => !blockIds.includes(id))
+            return h(
+              'div',
+              { className: 'sw-card' },
+              h('div', { className: 'sw-card-title', title: t('task.pipelineHint') }, t('task.pipeline')),
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                lbl(t('task.collect'), t('task.depsHint')),
+                h(
+                  'div',
+                  { className: 'sw-checks' },
+                  ...blocks.map((block) =>
+                    h(
+                      'label',
+                      {
+                        className: 'sw-check',
+                        key: block.id,
+                        title: auto[block.id] ? `${t('task.auto')}：${auto[block.id].join('、')}` : block.description,
+                      },
+                      h('input', {
+                        type: 'checkbox',
+                        checked: Boolean(auto[block.id]) || blockIds.includes(block.id),
+                        disabled: Boolean(auto[block.id]),
+                        onChange: (event) => toggleBlock(block.id, event.target.checked),
+                      }),
+                      block.name,
+                      auto[block.id] ? h('span', { className: 'sw-auto-tag' }, t('task.auto')) : null,
+                    ),
+                  ),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-hint sw-deps-hint' },
+                added.length
+                  ? `${t('task.autoBlocks')}：${added.map((id) => nameOf[id] || id).join('、')}`
+                  : t('task.depsHint'),
+              ),
+              h(
+                'div',
+                { className: 'sw-settings-row' },
+                lbl(t('task.analyze'), t('task.analyzeHint')),
+                seg(
+                  ['rule', 'agent', 'both'],
+                  mode,
+                  (next) => patchPipeline('analyze', { mode: next }),
+                  (item) => t(`task.analyzeMode.${item}`),
+                ),
+              ),
+              mode !== 'agent'
+                ? h(
+                    'div',
+                    {},
+                    h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      h('span', { className: 'sw-settings-label' }, t('task.ruleSet')),
+                      h(
+                        'select',
+                        {
+                          className: 'sw-input sw-select',
+                          value: pipeline.analyze.ruleSetId,
+                          onChange: (event) => patchPipeline('analyze', { ruleSetId: event.target.value }),
+                        },
+                        ...ruleSets.map((item) =>
+                          h('option', { value: item.id, key: item.id }, `${item.name}${item.builtin ? '' : ` · ${t('task.custom')}`}`),
+                        ),
+                      ),
+                    ),
+                    activeRuleSet
+                      ? h(
+                          'div',
+                          { className: 'sw-hint sw-rule-set-hint' },
+                          [activeRuleSet.description, (activeRuleSet.rules || []).map((item) => item.name || item.kind).join(' / ')]
+                            .filter(Boolean)
+                            .join(' · '),
+                        )
+                      : null,
+                  )
+                : null,
+              mode !== 'rule'
+                ? h(
+                    'div',
+                    { className: 'sw-settings-row' },
+                    h('span', { className: 'sw-settings-label' }, t('task.agent')),
+                    h(
+                      'select',
+                      {
+                        className: 'sw-input sw-select',
+                        value: pipeline.analyze.agentId,
+                        onChange: (event) => patchPipeline('analyze', { agentId: event.target.value }),
+                      },
+                      ...agents.map((item) =>
+                        h('option', { value: item.id, key: item.id }, `${item.name}${item.builtin ? '' : ` · ${t('task.custom')}`}`),
+                      ),
+                    ),
+                  )
+                : null,
+            )
+          }
+
+          const seg = (options, value, onPick, labelOf) =>
+            h(
+              'div',
+              { className: 'sw-seg' },
+              ...options.map((option) =>
+                h(
+                  'button',
+                  {
+                    key: option,
+                    type: 'button',
+                    className: 'sw-seg-btn',
+                    'data-active': value === option ? 'true' : 'false',
+                    onClick: () => onPick(option),
+                  },
+                  labelOf(option),
+                ),
+              ),
+            )
+
+          const llmType = draft && draft.type === 'llm-watch'
+          const providerModels = draft ? (models.providers.find((item) => item.id === draft.provider)?.models || []) : []
+
+          return h(
+            'div',
+            { className: 'sw-import' },
+            h(
+              'div',
+              { className: 'sw-import-head' },
+              h('span', { style: { fontSize: 15, fontWeight: 600 } }, t('task.title')),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-sm', type: 'button', style: { marginLeft: 'auto' }, onClick: () => props.onOpenReport && props.onOpenReport('') },
+                t('report.open'),
+              ),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => openHistory('') },
+                t('task.allHistory'),
+              ),
+              h(
+                'button',
+                { className: 'sw-btn sw-btn-sm', type: 'button', onClick: startNew },
+                t('task.new'),
+              ),
+              props.onClose
+                  ? h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose }, '✕')
+                  : null,
+            ),
+            error
+              ? h('div', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error)
+              : null,
+            historyOpen
+              ? h(
+                  'div',
+                  { className: 'sw-card sw-run-card' },
+                  h(
+                    'div',
+                    { className: 'sw-card-title', style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                    h(
+                      'span',
+                      {},
+                      `${t('task.historyTitle')}${historyTaskId ? ` · ${tasks.find((task) => task.id === historyTaskId)?.name || ''}` : ''}`,
+                    ),
+                    h(
+                      'button',
+                      { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', style: { marginLeft: 'auto' }, onClick: closeHistory },
+                      '✕',
+                    ),
+                  ),
+                  runDetail
+                    ? h(
+                        'div',
+                        { className: 'sw-run-detail' },
+                        h(
+                          'div',
+                          { className: 'sw-run-row', style: { cursor: 'default' } },
+                          h(
+                            'span',
+                            { className: 'sw-run-status', 'data-status': runDetail.status || (runDetail.ok ? 'ok' : 'error') },
+                            statusLabel(runDetail),
+                          ),
+                          h(
+                            'div',
+                            { className: 'sw-run-meta' },
+                            h('div', { className: 'sw-run-title' }, runDetail.title || runDetail.taskName || t('task.runDetail')),
+                            h(
+                              'div',
+                              { className: 'sw-run-sub' },
+                              `${fmtTime(runDetail.at)} · ${triggerLabel(runDetail)}${runDetail.ms ? ` · ${runDetail.ms}ms` : ''}${runDetail.summary ? ` · ${runDetail.summary}` : ''}`,
+                            ),
+                          ),
+                          h(
+                            'button',
+                            { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => openReport(runDetail.id) },
+                            t('report.open'),
+                          ),
+                          h(
+                            'button',
+                            { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => setRunDetail(null) },
+                            t('task.back'),
+                          ),
+                        ),
+                        h('div', { className: 'sw-settings-label', style: { marginTop: 10 } }, t('task.output')),
+                        h('pre', { className: 'sw-run-pre' }, runDetail.output || runDetail.error || t('task.noReport')),
+                      )
+                    : historyBusy
+                      ? h('div', { className: 'sw-hint' }, t('task.running'))
+                      : historyRuns.length === 0
+                        ? h('div', { className: 'sw-empty' }, h('span', {}, t('task.historyEmpty')))
+                        : historyRuns.map((entry) =>
+                            h(
+                              'button',
+                              { className: 'sw-run-row', type: 'button', key: entry.id, onClick: () => openRun(entry.id) },
+                              h(
+                                'span',
+                                { className: 'sw-run-status', 'data-status': entry.status || (entry.ok ? 'ok' : 'error') },
+                                statusLabel(entry),
+                              ),
+                              h(
+                                'div',
+                                { className: 'sw-run-meta' },
+                                h('div', { className: 'sw-run-title' }, `${entry.taskName || ''} · ${fmtTime(entry.at)}`),
+                                h(
+                                  'div',
+                                  { className: 'sw-run-sub' },
+                                  `${triggerLabel(entry)}${entry.ms ? ` · ${entry.ms}ms` : ''}${entry.summary ? ` · ${entry.summary}` : ''}`,
+                                ),
+                              ),
+                            ),
+                          ),
+                )
+              : null,
+            result
+              ? h(
+                  'div',
+                  { className: 'sw-card' },
+                  h(
+                    'div',
+                    { className: 'sw-card-title', style: { display: 'flex', justifyContent: 'space-between' } },
+                    h('span', {}, result.title || t('task.result')),
+                    result.runId
+                      ? h(
+                          'button',
+                          { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => openReport(result.runId) },
+                          t('report.open'),
+                        )
+                      : null,
+                    h('button', { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => setResult(null) }, '✕'),
+                  ),
+                  h('div', { className: 'sw-hint', style: { marginBottom: 8 } }, result.summary || ''),
+                  ...(result.sections || []).map((section, index) =>
+                    h(
+                      'div',
+                      { key: index, style: { marginBottom: 10 } },
+                      h('div', { className: 'sw-settings-label' }, section.heading),
+                      ...(section.lines || []).map((line, lineIndex) =>
+                        h('div', { className: 'sw-hint', key: lineIndex, style: { lineHeight: 1.6 } }, line),
+                      ),
+                    ),
+                  ),
+                  result.output && !(result.sections || []).length
+                    ? h('pre', { className: 'sw-run-pre' }, result.output)
+                    : null,
+                )
+              : null,
+            draft
+              ? h(
+                  'div',
+                  {},
+                  h(
+                    'div',
+                    { className: 'sw-card' },
+                    h('div', { className: 'sw-card-title' }, t('task.base')),
+                    h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      lbl(t('task.name'), t('task.nameHint')),
+                      h('input', {
+                        className: 'sw-input',
+                        value: draft.name,
+                        placeholder: t('task.name'),
+                        onChange: (event) => patchDraft({ name: event.target.value }),
+                      }),
+                    ),
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-card' },
+                    h('div', { className: 'sw-card-title' }, t('task.schedule')),
+                    h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      lbl(t('task.scheduleMode')),
+                      seg(SCHEDULE_MODES, draft.schedule.mode, (mode) => patchSchedule({ mode }), (mode) => t(`task.mode.${mode}`)),
+                    ),
+                    h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      lbl(t('task.dayScope'), t('task.dayScopeHint')),
+                      h(
+                        'select',
+                        {
+                          className: 'sw-input sw-select',
+                          value: draft.schedule.days,
+                          onChange: (event) => patchSchedule({ days: event.target.value }),
+                        },
+                        ...DAY_SCOPES.map((scope) => h('option', { value: scope, key: scope }, t(`task.days.${scope}`))),
+                      ),
+                    ),
+                    draft.schedule.mode === 'cron'
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          lbl(t('task.cron'), t('task.cronHint')),
+                          h('input', {
+                            className: 'sw-input sw-mono',
+                            value: draft.schedule.cron,
+                            placeholder: '*/30 9-11,13-14 * * 1-5',
+                            onChange: (event) => patchSchedule({ cron: event.target.value }),
+                          }),
+                        )
+                      : null,
+                    draft.schedule.mode === 'interval'
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          lbl(t('task.interval'), t('task.intervalHint')),
+                          h(
+                            'div',
+                            { className: 'sw-sched-line' },
+                            h('input', {
+                              className: 'sw-input sw-input-sm',
+                              type: 'time',
+                              value: draft.schedule.from,
+                              onChange: (event) => patchSchedule({ from: event.target.value }),
+                            }),
+                            h('span', { className: 'sw-hint' }, '→'),
+                            h('input', {
+                              className: 'sw-input sw-input-sm',
+                              type: 'time',
+                              value: draft.schedule.to,
+                              onChange: (event) => patchSchedule({ to: event.target.value }),
+                            }),
+                            h('span', { className: 'sw-hint' }, t('task.every')),
+                            h('input', {
+                              className: 'sw-input sw-input-sm',
+                              type: 'number',
+                              min: 1,
+                              max: 720,
+                              value: draft.schedule.everyMin,
+                              onChange: (event) => patchSchedule({ everyMin: Number(event.target.value) || 1 }),
+                            }),
+                            h('span', { className: 'sw-hint' }, t('task.minutes')),
+                          ),
+                        )
+                      : null,
+                    draft.schedule.mode === 'times'
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          lbl(t('task.times'), t('task.timesHint')),
+                          h('input', {
+                            className: 'sw-input sw-mono',
+                            value: draft.timesText,
+                            placeholder: DEFAULT_TIMES,
+                            onChange: (event) => patchDraft({ timesText: event.target.value }),
+                          }),
+                        )
+                      : null,
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-card' },
+                    h('div', { className: 'sw-card-title' }, t('task.type')),
+                    h(
+                      'div',
+                      { className: 'sw-settings-row' },
+                      lbl(t('task.type'), typeOf(draft.type)?.description || ''),
+                      h(
+                        'select',
+                        {
+                          className: 'sw-input sw-select',
+                          value: draft.type,
+                          onChange: (event) => changeType(event.target.value),
+                        },
+                        ...types.map((type) => h('option', { value: type.id, key: type.id }, type.label)),
+                      ),
+                    ),
+                    !llmType && draft.type !== 'flow'
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          lbl(t('task.ruleTemplate'), t('task.ruleTemplateHint')),
+                          h(
+                            'select',
+                            {
+                              className: 'sw-input sw-select',
+                              value: '',
+                              onChange: (event) => {
+                                if (event.target.value) applyRuleTemplate(event.target.value)
+                              },
+                            },
+                            h('option', { value: '' }, t('task.ruleTemplatePick')),
+                            ...templates.rules.map((template) =>
+                              h(
+                                'option',
+                                { value: template.id, key: template.id },
+                                `${template.name}${template.builtin ? '' : ` · ${t('task.custom')}`}`,
+                              ),
+                            ),
+                          ),
+                        )
+                      : null,
+                    draft.type !== 'flow' && (typeOf(draft.type)?.params || []).length
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          h('span', { className: 'sw-settings-label' }, t('task.params')),
+                          ...(typeOf(draft.type)?.params || []).map(renderField),
+                        )
+                      : null,
+                  ),
+                  draft.type === 'flow' ? renderPipeline() : null,
+                  llmType
+                    ? h(
+                        'div',
+                        { className: 'sw-card' },
+                        h('div', { className: 'sw-card-title' }, t('task.llm')),
+                        modelsNote
+                          ? h('div', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-warn-primary)' } }, modelsNote)
+                          : null,
+                        h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          h('span', { className: 'sw-settings-label' }, t('task.provider')),
+                          models.providers.length
+                            ? h(
+                                'select',
+                                {
+                                  className: 'sw-input sw-select',
+                                  value: draft.provider,
+                                  onChange: (event) => {
+                                    const provider = event.target.value
+                                    const next = models.providers.find((item) => item.id === provider)
+                                    patchDraft({ provider, model: next?.models?.[0]?.id || '' })
+                                  },
+                                },
+                                h('option', { value: '' }, t('task.providerPick')),
+                                ...models.providers.map((provider) =>
+                                  h('option', { value: provider.id, key: provider.id }, provider.name),
+                                ),
+                              )
+                            : h('input', {
+                                className: 'sw-input',
+                                value: draft.provider,
+                                placeholder: 'provider id',
+                                onChange: (event) => patchDraft({ provider: event.target.value }),
+                              }),
+                          h(
+                            'button',
+                            { className: 'sw-btn sw-btn-sm', type: 'button', disabled: modelBusy, onClick: () => loadModels(true) },
+                            modelBusy ? t('task.loading') : '↻',
+                          ),
+                        ),
+                        h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          h('span', { className: 'sw-settings-label' }, t('task.model')),
+                          providerModels.length
+                            ? h(
+                                'select',
+                                {
+                                  className: 'sw-input sw-select',
+                                  value: draft.model,
+                                  onChange: (event) => patchDraft({ model: event.target.value }),
+                                },
+                                h('option', { value: '' }, t('task.modelPick')),
+                                ...providerModels.map((model) => h('option', { value: model.id, key: model.id }, model.name)),
+                              )
+                            : h('input', {
+                                className: 'sw-input',
+                                value: draft.model,
+                                placeholder: 'model id',
+                                onChange: (event) => patchDraft({ model: event.target.value }),
+                              }),
+                        ),
+                        h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          h('span', { className: 'sw-settings-label' }, t('task.promptTemplate')),
+                          h(
+                            'select',
+                            {
+                              className: 'sw-input sw-select',
+                              value: draft.promptTemplate,
+                              onChange: (event) => applyPromptTemplate(event.target.value),
+                            },
+                            h('option', { value: '' }, t('task.promptCustom')),
+                            ...templates.prompts.map((template) =>
+                              h(
+                                'option',
+                                { value: template.id, key: template.id },
+                                `${template.name}${template.builtin ? '' : ` · ${t('task.custom')}`}`,
+                              ),
+                            ),
+                          ),
+                          draft.promptTemplate && draft.promptTemplate.startsWith('user-')
+                            ? h(
+                                'button',
+                                { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => removeTemplate(draft.promptTemplate) },
+                                t('task.tplDelete'),
+                              )
+                            : null,
+                        ),
+                        h('div', { className: 'sw-settings-label' }, t('task.system')),
+                        h('textarea', {
+                          className: 'sw-input sw-ta',
+                          rows: 3,
+                          value: draft.system,
+                          placeholder: t('task.systemHint'),
+                          onChange: (event) => patchDraft({ system: event.target.value }),
+                        }),
+                        h('div', { className: 'sw-settings-label', title: t('task.promptVars') }, t('task.prompt')),
+                        h('textarea', {
+                          className: 'sw-input sw-ta',
+                          rows: 9,
+                          value: draft.prompt,
+                          placeholder: t('task.promptHint'),
+                          onChange: (event) => patchDraft({ prompt: event.target.value }),
+                        }),
+                        saveTplOpen
+                          ? h(
+                              'div',
+                              { className: 'sw-sched-line' },
+                              h('input', {
+                                className: 'sw-input sw-input-sm',
+                                value: tplName,
+                                placeholder: t('task.tplName'),
+                                onChange: (event) => setTplName(event.target.value),
+                              }),
+                              h('button', { className: 'sw-btn sw-btn-sm', type: 'button', onClick: savePromptTemplate }, t('app.save')),
+                              h(
+                                'button',
+                                { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => setSaveTplOpen(false) },
+                                t('app.cancel'),
+                              ),
+                            )
+                          : h(
+                              'button',
+                              { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => setSaveTplOpen(true) },
+                              t('task.tplSave'),
+                            ),
+                        tplNote ? h('span', { className: 'sw-hint' }, tplNote) : null,
+                      )
+                    : null,
+                  h(
+                    'div',
+                    { className: 'sw-card' },
+                    h('div', { className: 'sw-card-title', title: t('task.outputTemplateHint') }, t('task.outputs')),
+                    ...['panel', 'push', 'file', 'webhook'].map((output) =>
+                      h(
+                        'div',
+                        { className: 'sw-output-line', key: output },
+                        h(
+                          'label',
+                          { className: 'sw-check' },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: (draft.outputs || []).includes(output),
+                            onChange: (event) => toggleOutput(output, event.target.checked),
+                          }),
+                          h('span', {}, t(`task.output.${output}`)),
+                        ),
+                        draft.type === 'flow' && (draft.outputs || []).includes(output)
+                          ? h(
+                              'select',
+                              {
+                                className: 'sw-input sw-select',
+                                style: { maxWidth: 260 },
+                                title: t('task.outputTemplateHint'),
+                                value: draft.pipeline.output.templates[output] || '',
+                                onChange: (event) =>
+                                  patchPipeline('output', {
+                                    templates: { ...draft.pipeline.output.templates, [output]: event.target.value },
+                                  }),
+                              },
+                              h(
+                                'option',
+                                { value: '' },
+                                `${t('task.templateFollow')} · ${
+                                  (props.outputTemplates || []).find((item) => item.id === draft.pipeline.output.templateId)?.name ||
+                                  t('task.outputTemplate')
+                                }`,
+                              ),
+                              ...(props.outputTemplates || []).map((item) =>
+                                h(
+                                  'option',
+                                  { value: item.id, key: item.id },
+                                  `${item.name}${item.builtin ? '' : ` · ${t('task.custom')}`}`,
+                                ),
+                              ),
+                            )
+                          : null,
+                      ),
+                    ),
+                    draft.type === 'flow'
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          lbl(t('task.outputTemplate'), t('task.outputTemplateHint')),
+                          h(
+                            'select',
+                            {
+                              className: 'sw-input sw-select',
+                              value: draft.pipeline.output.templateId,
+                              onChange: (event) => patchPipeline('output', { templateId: event.target.value }),
+                            },
+                            ...(props.outputTemplates || []).map((item) =>
+                              h(
+                                'option',
+                                { value: item.id, key: item.id },
+                                `${item.name}${item.builtin ? '' : ` · ${t('task.custom')}`}`,
+                              ),
+                            ),
+                          ),
+                          h(
+                            'label',
+                            { className: 'sw-check' },
+                            h('input', {
+                              type: 'checkbox',
+                              checked: draft.pipeline.output.html !== false,
+                              onChange: (event) => patchPipeline('output', { html: event.target.checked }),
+                            }),
+                            t('task.htmlOutput'),
+                          ),
+                        )
+                      : null,
+                    (draft.outputs || []).includes('push')
+                      ? h(
+                          'div',
+                          { className: 'sw-settings-row' },
+                          h(
+                            'span',
+                            { className: 'sw-settings-label', title: t('task.notifyHint') },
+                            t('task.notifyChannel'),
+                            h('span', { className: 'sw-label-q' }, 'ⓘ'),
+                          ),
+                          h(
+                            'select',
+                            {
+                              className: 'sw-input sw-select',
+                              value: draft.notifyChannel || '',
+                              onChange: (event) => patchDraft({ notifyChannel: event.target.value }),
+                            },
+                            h(
+                              'option',
+                              { value: '' },
+                              globalVerified
+                                ? `${t('task.notifyFollow')} · ${channelName(globalChannel)}`
+                                : `${t('task.notifyFollow')} · ${globalChannel ? channelName(globalChannel) : ''}（${t('task.globalUnverified')}）`,
+                            ),
+                            ...verifiedChannels.map((channel) =>
+                              h('option', { value: channel, key: channel }, channelName(channel)),
+                            ),
+                            draft.notifyChannel && !channelVerified(draft.notifyChannel)
+                              ? h(
+                                  'option',
+                                  { value: draft.notifyChannel, key: 'legacy' },
+                                  `${channelName(draft.notifyChannel)} · ${t('push.notTested')}`,
+                                )
+                              : null,
+                          ),
+                          verifiedChannels.length ? null : h('span', { className: 'sw-hint' }, t('push.needTest')),
+                        )
+                      : null,
+                    (draft.outputs || []).includes('webhook')
+                      ? h('input', {
+                          className: 'sw-input',
+                          value: draft.webhookUrl || '',
+                          placeholder: t('task.webhookUrl'),
+                          onChange: (event) => patchDraft({ webhookUrl: event.target.value }),
+                        })
+                      : null,
+                  ),
+                  h(
+                    'div',
+                    { className: 'sw-import-foot' },
+                    h('button', { className: 'sw-btn sw-btn-primary', type: 'button', disabled: busy, onClick: save }, t('app.save')),
+                    h('button', { className: 'sw-btn', type: 'button', onClick: () => setDraft(null) }, t('app.cancel')),
+                  ),
+                )
+              : tasks.length === 0
+                ? h('div', { className: 'sw-empty' }, h('span', {}, t('task.noTasks')))
+                : tasks.map((task) => {
+                    const latest = (props.runs || []).find((entry) => entry.taskId === task.id)
+                    return h(
+                      'div',
+                      { className: 'sw-task', key: task.id },
+                      h(
+                        'div',
+                        { className: 'sw-task-main' },
+                        h('div', { className: 'sw-task-name' }, task.name),
+                        h(
+                          'div',
+                          { className: 'sw-hint' },
+                          `${typeOf(task.type)?.label || task.type} · ${task.scheduleText || task.cron} · ${t('task.next')} ${fmtTime(task.nextRunAt)}`,
+                        ),
+                        h(
+                          'div',
+                          { className: 'sw-hint' },
+                          task.lastStatus === 'error'
+                            ? `${t('task.runFail')}：${task.lastError || ''}`
+                            : task.lastRunAt
+                              ? `${t('task.runOk')} · ${fmtTime(task.lastRunAt)}${task.lastSummary ? ` · ${task.lastSummary}` : ''}`
+                              : '',
+                        ),
+                      ),
+                      h(
+                        'div',
+                        { className: 'sw-task-actions' },
+                        h(
+                          'button',
+                          { className: 'sw-btn sw-btn-sm', type: 'button', disabled: busy, onClick: () => run(task.id) },
+                          busy ? t('task.running') : t('task.run'),
+                        ),
+                        h('button', { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => startEdit(task) }, t('task.edit')),
+                        h('button', { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => openHistory(task.id) }, t('task.history')),
+                        h('button', { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => toggleTask(task) }, task.enabled ? t('task.enabled') : t('task.disabled')),
+                        h(
+                          'button',
+                          {
+                            className: 'sw-btn sw-btn-sm',
+                            type: 'button',
+                            onClick: () => (confirmDelete === task.id ? remove(task.id) : setConfirmDelete(task.id)),
+                          },
+                          confirmDelete === task.id ? t('task.confirmDelete') : t('task.delete'),
+                        ),
+                        latest
+                          ? h(
+                              'button',
+                              { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => openReport(latest.id) },
+                              t('task.viewReport'),
+                            )
+                          : null,
+                      ),
+                    )
+                  }),
+          )
+        }
+
+        function ImportPanel(props) {
+          const [mode, setMode] = useState('text')
+          const [text, setText] = useState('')
+          const [jsonText, setJsonText] = useState('')
+          const [image, setImage] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [error, setError] = useState('')
+          const [preview, setPreview] = useState(null)
+          const [selected, setSelected] = useState({})
+          const [selectedTrash, setSelectedTrash] = useState({})
+          const [clearConfirm, setClearConfirm] = useState(false)
+          const [exporting, setExporting] = useState(false)
+          const imageRef = useRef(null)
+          const jsonRef = useRef(null)
+
+          const reset = () => {
+            setPreview(null)
+            setSelected({})
+            setSelectedTrash({})
+            setClearConfirm(false)
+            setError('')
+          }
+
+          const readFile = (file, asDataUrl) =>
+            new Promise((resolve, reject) => {
+              const reader = new FileReader()
+              reader.onload = () => resolve(reader.result)
+              reader.onerror = () => reject(reader.error || new Error('读取文件失败'))
+              if (asDataUrl) reader.readAsDataURL(file)
+              else reader.readAsText(file, 'utf-8')
+            })
+
+          const chooseImage = async (file) => {
+            if (!file) return
+            if (!/^image\/(png|jpeg|webp)$/.test(file.type)) {
+              setError('仅支持 PNG / JPEG / WebP')
+              return
+            }
+            try {
+              const dataUrl = await readFile(file, true)
+              setImage({ dataUrl, name: file.name })
+              reset()
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const chooseJson = async (file) => {
+            if (!file) return
+            try {
+              setJsonText(await readFile(file, false))
+              reset()
+            } catch (err) {
+              setError(err.message)
+            }
+          }
+
+          const parse = async () => {
+            if (busy) return
+            setBusy(true)
+            setError('')
+            setPreview(null)
+            try {
+              let body
+              if (mode === 'text') body = { text }
+              else if (mode === 'json') body = { json: jsonText }
+              else {
+                if (!image) throw new Error(t('import.imageHint'))
+                body = { image: image.dataUrl, imageName: image.name }
+              }
+              const next = await api('/import/preview', body)
+              setPreview(next)
+              const map = {}
+              for (const item of next.items) if (item.status === 'new') map[item.code] = true
+              setSelected(map)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const apply = async () => {
+            if (!preview || busy) return
+            setBusy(true)
+            setError('')
+            try {
+              const result = await api('/import/apply', { token: preview.token, codes: Object.keys(selected) })
+              props.onDone(result)
+            } catch (err) {
+              setError(err.message)
+              setBusy(false)
+            }
+          }
+
+          const exportJson = async () => {
+            if (exporting) return
+            setExporting(true)
+            setError('')
+            try {
+              const response = await fetch('/stock-watch/api/export', { headers: { 'x-stock-watch': '1' } })
+              const payload = await response.json()
+              if (!response.ok || payload.ok !== true) throw new Error(payload.error || '导出失败')
+              const blob = new Blob([JSON.stringify(payload.data, null, 2)], { type: 'application/json' })
+              const url = URL.createObjectURL(blob)
+              const link = document.createElement('a')
+              link.href = url
+              link.download = `自选股列表-${new Date().toISOString().slice(0, 10)}.json`
+              link.click()
+              URL.revokeObjectURL(url)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setExporting(false)
+            }
+          }
+
+          const toggle = (code) => {
+            setSelected((current) => {
+              const next = { ...current }
+              if (next[code]) delete next[code]
+              else next[code] = true
+              return next
+            })
+          }
+
+          const toggleTrash = (code) => {
+            setSelectedTrash((current) => {
+              const next = { ...current }
+              if (next[code]) delete next[code]
+              else next[code] = true
+              return next
+            })
+          }
+
+          const restoreTrash = async () => {
+            const codes = Object.keys(selectedTrash)
+            if (!codes.length || busy) return
+            setBusy(true)
+            setError('')
+            try {
+              const result = await api('/trash/restore', { codes })
+              setSelectedTrash({})
+              props.onRestored(result)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const clearTrash = async () => {
+            if (busy) return
+            if (!clearConfirm) {
+              setClearConfirm(true)
+              setTimeout(() => setClearConfirm(false), 3000)
+              return
+            }
+            setBusy(true)
+            setError('')
+            try {
+              const result = await api('/trash/clear', {})
+              setClearConfirm(false)
+              props.onRestored(result)
+            } catch (err) {
+              setError(err.message)
+            } finally {
+              setBusy(false)
+            }
+          }
+
+          const summary = preview
+            ? `${t('import.summary.new')} ${preview.summary.new} · ${t('import.summary.exists')} ${preview.summary.exists} · ${t('import.summary.duplicate')} ${preview.summary.duplicate} · ${t('import.summary.invalid')} ${preview.summary.invalid}`
+            : ''
+          const selectedCount = Object.keys(selected).length
+
+          return h(
+            'div',
+            { className: 'sw-import' },
+            h(
+              'div',
+              { className: 'sw-import-head' },
+              h('span', { style: { fontSize: 15, fontWeight: 600 } }, t('import.title')),
+              h(
+                'div',
+                    { className: 'sw-tabs' },
+                    ...['text', 'image', 'json', 'trash'].map((tab) =>
+                  h(
+                    'button',
+                    {
+                      key: tab,
+                      type: 'button',
+                      className: 'sw-tab',
+                      'data-active': mode === tab ? 'true' : 'false',
+                      onClick: () => {
+                        setMode(tab)
+                        reset()
+                      },
+                    },
+                    tab === 'trash' ? `${t('import.tab.trash')} ${(props.trash || []).length}` : t(`import.tab.${tab}`),
+                  ),
+                ),
+              ),
+              h(
+                'button',
+                {
+                  className: 'sw-btn sw-btn-sm',
+                  type: 'button',
+                  style: { marginLeft: 'auto' },
+                  disabled: exporting,
+                  onClick: exportJson,
+                },
+                t('import.export'),
+              ),
+              props.onClose
+                  ? h('button', { className: 'sw-btn sw-btn-sm sw-icon-btn', type: 'button', onClick: props.onClose }, '✕')
+                  : null,
+            ),
+            h(
+              'div',
+              { className: 'sw-quick' },
+              h('span', { className: 'sw-settings-label' }, t('import.quickAdd')),
+              h(AddBox, { onAdd: props.onQuickAdd, onClose: () => {} }),
+            ),
+            mode === 'text'
+              ? h('textarea', {
+                  className: 'sw-textarea',
+                  value: text,
+                  placeholder: t('import.textPlaceholder'),
+                  onChange: (event) => setText(event.target.value),
+                })
+              : null,
+            mode === 'image'
+              ? h(
+                  'div',
+                  {
+                    className: 'sw-drop',
+                    'data-active': image ? 'true' : 'false',
+                    onClick: () => imageRef.current && imageRef.current.click(),
+                    onDragOver: (event) => event.preventDefault(),
+                    onDrop: (event) => {
+                      event.preventDefault()
+                      chooseImage(event.dataTransfer && event.dataTransfer.files && event.dataTransfer.files[0])
+                    },
+                  },
+                  h('input', {
+                    ref: imageRef,
+                    type: 'file',
+                    accept: 'image/png,image/jpeg,image/webp',
+                    style: { display: 'none' },
+                    onChange: (event) => chooseImage(event.target.files && event.target.files[0]),
+                  }),
+                  image
+                    ? h('img', {
+                        src: image.dataUrl,
+                        alt: image.name,
+                        style: { maxWidth: '100%', maxHeight: 200, borderRadius: 8 },
+                      })
+                    : null,
+                  h('span', {}, image ? image.name : t('import.imageHint')),
+                  h(
+                    'span',
+                    {
+                      className: 'sw-hint',
+                      style: props.vision && props.vision.available ? undefined : { color: 'var(--dsw-alias-state-warn-primary)' },
+                    },
+                    props.vision && props.vision.available ? t('import.visionOk') : t('import.visionMissing'),
+                  ),
+                )
+              : null,
+            mode === 'json'
+              ? h(
+                  'div',
+                  { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                  h(
+                    'div',
+                    { className: 'sw-import-foot' },
+                    h(
+                      'button',
+                      { className: 'sw-btn sw-btn-sm', type: 'button', onClick: () => jsonRef.current && jsonRef.current.click() },
+                      t('import.chooseFile'),
+                    ),
+                    h('input', {
+                      ref: jsonRef,
+                      type: 'file',
+                      accept: 'application/json,.json',
+                      style: { display: 'none' },
+                      onChange: (event) => chooseJson(event.target.files && event.target.files[0]),
+                    }),
+                    h('span', { className: 'sw-hint' }, t('import.jsonHint')),
+                  ),
+                  h('textarea', {
+                    className: 'sw-textarea',
+                    value: jsonText,
+                    placeholder: '{ "watchlist": { "600519": "贵州茅台" } }',
+                    onChange: (event) => setJsonText(event.target.value),
+                  }),
+                )
+              : null,
+            mode === 'trash'
+              ? h(
+                  'div',
+                  { className: 'sw-preview' },
+                  (props.trash || []).length === 0
+                    ? h('div', { className: 'sw-hint' }, t('trash.empty'))
+                    : (props.trash || []).map((item) =>
+                        h(
+                          'label',
+                          { className: 'sw-preview-row', key: item.code },
+                          h('input', {
+                            type: 'checkbox',
+                            checked: selectedTrash[item.code] === true,
+                            onChange: () => toggleTrash(item.code),
+                          }),
+                          h('span', { className: 'sw-preview-name' }, item.name || item.code),
+                          h('span', { className: 'sw-preview-code' }, item.code),
+                          item.kind ? h('span', { className: 'sw-chip-tag' }, kindLabel(item.kind, t)) : null,
+                          h(
+                            'span',
+                            { className: 'sw-hint' },
+                            `${t('trash.deletedAt')} ${new Date(item.deletedAt).toLocaleString()}`,
+                          ),
+                        ),
+                      ),
+                )
+              : h(
+                  'div',
+                  { className: 'sw-import-foot' },
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-primary', type: 'button', disabled: busy, onClick: parse },
+                    busy ? t('import.parsing') : t('import.parse'),
+                  ),
+                  preview ? h('span', { className: 'sw-hint' }, summary) : null,
+                  error
+                    ? h('span', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error)
+                    : null,
+                ),
+            mode !== 'trash' && preview
+              ? h(
+                  'div',
+                  { className: 'sw-preview' },
+                  preview.items.length === 0
+                    ? h('div', { className: 'sw-hint' }, t('import.empty'))
+                    : preview.items.map((item) =>
+                        h(
+                          'label',
+                          { className: 'sw-preview-row', key: `${item.code || item.raw}-${item.status}` },
+                          item.status === 'new'
+                            ? h('input', {
+                                type: 'checkbox',
+                                checked: selected[item.code] === true,
+                                onChange: () => toggle(item.code),
+                              })
+                            : h('span', { style: { width: 14 } }),
+                          h('span', { className: 'sw-preview-name' }, item.name || item.raw),
+                          h('span', { className: 'sw-preview-code' }, item.code || '—'),
+                          item.kind ? h('span', { className: 'sw-chip-tag' }, kindLabel(item.kind, t)) : null,
+                          h(
+                            'span',
+                            {
+                              className:
+                                item.status === 'new'
+                                  ? 'sw-pill sw-pill-up'
+                                  : item.status === 'invalid'
+                                    ? 'sw-pill sw-pill-warn'
+                                    : 'sw-pill sw-pill-quiet',
+                            },
+                            t(`import.status.${item.status}`),
+                          ),
+                        ),
+                      ),
+                )
+              : null,
+            mode !== 'trash' && preview
+              ? h(
+                  'div',
+                  { className: 'sw-import-foot' },
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-primary', type: 'button', disabled: busy || selectedCount === 0, onClick: apply },
+                    busy ? t('import.applying') : `${t('import.apply')} (${selectedCount})`,
+                  ),
+                  h('button', { className: 'sw-btn', type: 'button', onClick: props.onClose }, t('app.cancel')),
+                )
+              : null,
+            mode === 'trash'
+              ? h(
+                  'div',
+                  { className: 'sw-import-foot' },
+                  h(
+                    'button',
+                    {
+                      className: 'sw-btn sw-btn-primary',
+                      type: 'button',
+                      disabled: busy || Object.keys(selectedTrash).length === 0,
+                      onClick: restoreTrash,
+                    },
+                    busy
+                      ? t('trash.restoring')
+                      : `${t('trash.restore')} (${Object.keys(selectedTrash).length})`,
+                  ),
+                  (props.trash || []).length > 0
+                    ? h(
+                        'button',
+                        { className: 'sw-btn', type: 'button', onClick: clearTrash },
+                        clearConfirm ? t('trash.clearConfirm') : t('trash.clear'),
+                      )
+                    : null,
+                  error
+                    ? h('span', { className: 'sw-hint', style: { color: 'var(--dsw-alias-state-error-primary)' } }, error)
+                    : null,
+                )
+              : null,
+          )
+        }
+
+        function RadarPage() {
+          useLocaleTick()
+          const [data, setData] = useState(null)
+          const [loadError, setLoadError] = useState('')
+          const [selected, setSelected] = useState(null)
+          const [tab, setTab] = useState('watchlist')
+          const [importOpen, setImportOpen] = useState(false)
+          const [reportRun, setReportRun] = useState(null)
+          const [busy, setBusy] = useState(false)
+          const [notice, setNotice] = useState('')
+          const [confirmCode, setConfirmCode] = useState(null)
+          const scanningRef = useRef(false)
+          const aliveRef = useRef(true)
+
+          const applyData = useCallback((next) => {
+            scanningRef.current = Boolean(next && next.scanning)
+            setData(next)
+          }, [])
+
+          const goTab = (next) => {
+            setTab(next)
+            setImportOpen(false)
+          }
+
+          const load = useCallback(async () => {
+            try {
+              const next = await api('/state')
+              if (!aliveRef.current) return
+              applyData(next)
+              setLoadError('')
+            } catch (error) {
+              if (!aliveRef.current) return
+              setLoadError(error && error.message ? error.message : String(error))
+            }
+          }, [applyData])
+
+          useEffect(() => {
+            aliveRef.current = true
+            let timer = null
+            const tick = async () => {
+              await load()
+              if (!aliveRef.current) return
+              timer = setTimeout(tick, scanningRef.current ? 2500 : 20000)
+            }
+            tick()
+            return () => {
+              aliveRef.current = false
+              if (timer) clearTimeout(timer)
+            }
+          }, [load])
+
+          useEffect(() => {
+            if (!notice) return undefined
+            const timer = setTimeout(() => setNotice(''), 4000)
+            return () => clearTimeout(timer)
+          }, [notice])
+
+          const stocks = (data && data.stocks) || []
+          const alerts = (data && data.alerts) || []
+          const market = data ? data.market : null
+          const settings = (data && data.settings) || {}
+
+          useEffect(() => {
+            if (stocks.length === 0) {
+              if (selected !== null) setSelected(null)
+              return
+            }
+            if (!selected || !stocks.some((stock) => stock.code === selected)) {
+              setSelected(stocks[0].code)
+            }
+          }, [stocks, selected])
+
+          const current = useMemo(() => stocks.find((stock) => stock.code === selected) || null, [stocks, selected])
+
+          const [quotesBusy, setQuotesBusy] = useState(false)
+          const [newsBusy, setNewsBusy] = useState(false)
+          const autoNewsRef = useRef({})
+
+          const refreshQuotesNow = async () => {
+            if (quotesBusy) return
+            setQuotesBusy(true)
+            try {
+              const next = await api('/quotes/refresh', {})
+              applyData(next)
+              setNotice(t('notice.quotesRefreshed'))
+            } catch (error) {
+              setNotice(error && error.message ? error.message : String(error))
+            } finally {
+              setQuotesBusy(false)
+            }
+          }
+
+          const refreshNews = async (code = null, silent = false) => {
+            if (newsBusy) return
+            setNewsBusy(true)
+            try {
+              const next = await api('/news/refresh', code ? { code } : {})
+              applyData(next)
+              if (!silent) setNotice(code ? t('notice.newsRefreshedOne') : t('notice.newsRefreshed'))
+            } catch (error) {
+              if (!silent) setNotice(error && error.message ? error.message : String(error))
+            } finally {
+              setNewsBusy(false)
+            }
+          }
+
+          useEffect(() => {
+            if (!current) return
+            if (settings.newsEnabled === false) return
+            const at = current.newsAt || 0
+            if (Date.now() - at < 3 * 3600_000) return
+            const last = autoNewsRef.current[current.code] || 0
+            if (Date.now() - last < 10 * 60_000) return
+            autoNewsRef.current[current.code] = Date.now()
+            refreshNews(current.code, true)
+          }, [current && current.code, current && current.newsAt])
+
+          const addStock = async (query) => {
+            const next = await api('/add', { query })
+            applyData(next)
+            setNotice(t('notice.added'))
+            if (next && next.added) setSelected(next.added.code)
+          }
+
+          const removeStock = async (code) => {
+            setConfirmCode(null)
+            try {
+              const next = await api('/remove', { code })
+              applyData(next)
+              setNotice(t('notice.toTrash'))
+            } catch (error) {
+              setNotice(error && error.message ? error.message : String(error))
+            }
+          }
+
+          const saveSettings = async (patch) => {
+            const next = await api('/settings', patch)
+            applyData(next)
+          }
+
+          const saveSources = async (patch) => {
+            const next = await api('/sources', patch)
+            applyData(next)
+          }
+
+          const testSource = async (id) => {
+            const result = await api('/sources/test', { id })
+            await load()
+            return result
+          }
+
+          const savePush = async (patch) => {
+            const next = await api('/push', patch)
+            applyData(next)
+            return next
+          }
+
+          const testPushNow = async (channel) => {
+            const next = await api('/push/test', channel ? { channel } : {})
+            applyData(next)
+            return next.result
+          }
+
+          const loading = data === null && !loadError
+          const subtitle = `${stocks.length}${t('app.countSuffix')} · ${settings.autoScan === false ? t('app.manualOnly') : `${t('app.autoScan')} ${settings.cron || ''}`}`
+
+          const rows = stocks.map((stock) => {
+            const quote = stock.quote || {}
+            const advice = stock.advice
+            const active = stock.code === selected
+            return h(
+              'div',
+              {
+                className: 'sw-row',
+                key: stock.code,
+                'data-active': active ? 'true' : 'false',
+                role: 'button',
+                tabIndex: 0,
+                onClick: () => setSelected(stock.code),
+                onKeyDown: (event) => {
+                  if (event.key === 'Enter' || event.key === ' ') {
+                    event.preventDefault()
+                    setSelected(stock.code)
+                  }
+                },
+              },
+              h(
+                'div',
+                { className: 'sw-row-top' },
+                h('span', { className: 'sw-row-name', title: displayName(stock.name) || stock.code }, displayName(stock.name) || stock.code),
+                h(
+                  'span',
+                  { className: 'sw-row-num-inline' },
+                  h('span', { className: 'sw-row-price' }, fmt(quote.price)),
+                  h('span', { className: `sw-row-pct ${toneOf(quote.changePct)}` }, pct(quote.changePct)),
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-row-bottom' },
+                h(
+                  'span',
+                  { className: 'sw-row-code-line' },
+                  h('span', { className: 'sw-row-code' }, stock.code),
+                  stock.kind && stock.kind !== 'astock'
+                    ? h(Pill, { className: 'sw-pill-quiet' }, kindLabel(stock.kind, t))
+                    : null,
+                ),
+                advice
+                  ? h(
+                      'span',
+                      {
+                        className: 'sw-row-advice',
+                        title: advice.summary || undefined,
+                      },
+                      h(Pill, { className: ACTION_CLASS[advice.action] || 'sw-pill-quiet' }, t(`action.${advice.action}`)),
+                    )
+                  : h('span', { className: 'sw-row-advice-text' }, '—'),
+              ),
+              h(
+                'button',
+                {
+                  className: 'sw-btn sw-btn-sm sw-row-remove',
+                  type: 'button',
+                  title: t('app.remove'),
+                  'aria-label': `${t('app.remove')} ${displayName(stock.name) || stock.code}`,
+                  onClick: (event) => {
+                    event.stopPropagation()
+                    if (confirmCode === stock.code) removeStock(stock.code)
+                    else {
+                      setConfirmCode(stock.code)
+                      setTimeout(() => setConfirmCode((value) => (value === stock.code ? null : value)), 3000)
+                    }
+                  },
+                },
+                confirmCode === stock.code ? t('app.confirmRemove') : '✕',
+              ),
+            )
+          })
+
+          const TABS = [
+            { id: 'watchlist', label: 'tab.watchlist' },
+            { id: 'tasks', label: 'tab.tasks' },
+            { id: 'rules', label: 'tab.rules' },
+            { id: 'agents', label: 'tab.agents' },
+            { id: 'outputs', label: 'tab.outputs' },
+            { id: 'anomaly', label: 'tab.anomaly' },
+            { id: 'settings', label: 'tab.settings' },
+          ]
+
+          return h(
+            'div',
+            { className: 'sw-root' },
+            h('style', {}, CSS),
+            notice ? h('div', { className: 'sw-toast', role: 'status' }, notice) : null,
+            h(
+              'div',
+              { className: 'sw-head' },
+              h(
+                'span',
+                { className: 'sw-mark' },
+                h(SidebarIcon, { size: 18 }),
+              ),
+              h(
+                'div',
+                { className: 'sw-titles' },
+                h('span', { className: 'sw-title' }, t('app.title')),
+                h('span', { className: 'sw-sub' }, subtitle),
+              ),
+            ),
+            h(
+              'div',
+              { className: 'sw-tabbar', role: 'tablist' },
+              ...TABS.map((entry) =>
+                h(
+                  'button',
+                  {
+                    key: entry.id,
+                    className: 'sw-tabbtn',
+                    type: 'button',
+                    role: 'tab',
+                    'aria-selected': tab === entry.id,
+                    'data-active': tab === entry.id ? 'true' : 'false',
+                    onClick: () => goTab(entry.id),
+                  },
+                  h('span', {}, t(entry.label)),
+                  entry.id === 'anomaly' && alerts.length
+                    ? h('span', { className: 'sw-tab-badge' }, alerts.length > 99 ? '99+' : String(alerts.length))
+                    : null,
+                ),
+              ),
+            ),
+            tab === 'watchlist'
+              ? h(
+                  'div',
+                  { className: 'sw-tab-body' },
+                  h(MarketStrip, {
+                    market,
+                    lastQuoteAt: data ? data.lastQuoteAt || data.lastScanAt : null,
+                    autoQuotes: settings.autoQuotes !== false,
+                    quotesBusy,
+                    newsBusy,
+                    onRefreshQuotes: refreshQuotesNow,
+                    onRefreshNews: () => refreshNews(null),
+                  }),
+            h(
+              'div',
+              { className: 'sw-body' },
+              h(
+                'div',
+                { className: 'sw-col sw-col-left' },
+                h(
+                  'div',
+                  { className: 'sw-list-head' },
+                  h('span', { className: 'sw-list-title' }, `${t('list.title')} · ${stocks.length}`),
+                  h(
+                    'button',
+                    { className: 'sw-btn sw-btn-sm sw-btn-ghost', type: 'button', onClick: () => setImportOpen(true) },
+                    t('import.title'),
+                  ),
+                ),
+                h(
+                  'div',
+                  { className: 'sw-col-scroll' },
+                  loadError
+                    ? h(
+                        'div',
+                        { style: { padding: 14 } },
+                        h(
+                          'div',
+                          { className: 'sw-error' },
+                          h('span', {}, `${t('error.load')}：${loadError}`),
+                          h('button', { className: 'sw-btn sw-btn-sm', type: 'button', onClick: load }, t('error.retry')),
+                        ),
+                      )
+                    : null,
+                  stocks.length === 0
+                    ? loading
+                      ? h('div', { style: { padding: 14, display: 'flex', flexDirection: 'column', gap: 8 } }, ...[0, 1, 2].map((index) => h('div', { className: 'sw-skel', key: index })))
+                      : h(
+                          'div',
+                          { className: 'sw-empty' },
+                          h('span', { style: { fontSize: 13, fontWeight: 600, color: 'var(--dsw-alias-label-primary)' } }, t('empty.title')),
+                          h('span', {}, t('empty.desc')),
+                          h('button', { className: 'sw-btn', type: 'button', onClick: () => setImportOpen(true) }, t('import.title')),
+                        )
+                    : rows,
+                ),
+              ),
+              h(
+                'div',
+                { className: 'sw-col' },
+                importOpen
+                  ? h(ImportPanel, {
+                      vision: data?.vision,
+                      trash: data?.trash || [],
+                      onQuickAdd: addStock,
+                      onRestored: (result) => {
+                        applyData(result)
+                        setNotice(
+                          result.restore
+                            ? `${t('notice.restored')} ${result.restore.restored.length}`
+                            : t('trash.cleared'),
+                        )
+                      },
+                      onClose: () => setImportOpen(false),
+                      onDone: (result) => {
+                        applyData(result)
+                        setImportOpen(false)
+                        setNotice(`${t('import.done')} ${result.import?.added?.length || 0}`)
+                      },
+                    })
+                  : h(Detail, {
+                      stock: current,
+                      loading,
+                      labels: data?.sources?.labels,
+                      newsBusy,
+                      onRefreshNews: () => refreshNews(selected),
+                    }),
+              ),
+            ),
+                )
+              : h(
+                  'div',
+                  { className: 'sw-tab-body' },
+                  tab === 'tasks'
+                    ? h(TaskPanel, {
+                        tasks: data?.tasks || [],
+                        types: data?.taskTypes || [],
+                        ruleSets: data?.ruleSets || [],
+                        agents: data?.agents || [],
+                        outputTemplates: data?.outputTemplates || [],
+                        collectBlocks: data?.collectBlocks || [],
+                        collectDeps: data?.collectDeps || {},
+                        ruleCatalog: data?.ruleCatalog || [],
+                        runs: data?.taskRuns || [],
+                        push: settings.push || {},
+                        onChanged: applyData,
+                        onOpenReport: (runId) => setReportRun({ runId: runId || '', taskId: '' }),
+                      })
+                    : tab === 'rules' || tab === 'agents' || tab === 'outputs'
+                      ? h(CatalogPage, {
+                          kind: tab === 'rules' ? 'rules' : tab === 'agents' ? 'agents' : 'output',
+                          items:
+                            tab === 'rules'
+                              ? data?.ruleSets || []
+                              : tab === 'agents'
+                                ? data?.agents || []
+                                : data?.outputTemplates || [],
+                          ruleCatalog: data?.ruleCatalog || [],
+                          sectionCatalog: data?.sectionCatalog || [],
+                          promptVariables: data?.promptVariables || [],
+                          collectBlocks: data?.collectBlocks || [],
+                          collectDeps: data?.collectDeps || {},
+                          onReload: load,
+                        })
+                      : tab === 'anomaly'
+                      ? h(AnomalyPanel, { settings: settings.anomaly, alerts, onChanged: applyData })
+                      : h(SettingsPage, {
+                            settings,
+                            sources: data ? data.sources : null,
+                            pushLog: data ? data.pushLog : [],
+                            vision: data ? data.vision : null,
+                            onSave: saveSettings,
+                            onSaveSources: saveSources,
+                            onTest: testSource,
+                            onSavePush: savePush,
+                            onTestPush: testPushNow,
+                          }),
+                ),
+            reportRun
+              ? h(ReportSheet, {
+                  runId: reportRun.runId,
+                  taskId: reportRun.taskId,
+                  onClose: () => setReportRun(null),
+                })
+              : null,
+          )
+        }
+
+        /**
+         * Last-resort guard: a render error inside the panel shows a readable
+         * message instead of blanking the slot entry.
+         */
+        class PanelBoundary extends React.Component {
+          constructor(props) {
+            super(props)
+            this.state = { error: null }
+          }
+
+          static getDerivedStateFromError(error) {
+            return { error }
+          }
+
+          componentDidCatch(error) {
+            console.error('stock-watch panel render failed', error)
+          }
+
+          render() {
+            if (this.state.error) {
+              const message = this.state.error && this.state.error.message ? this.state.error.message : String(this.state.error)
+              return h(
+                'div',
+                { className: 'sw-root' },
+                h('style', {}, CSS),
+                h(
+                  'div',
+                  { className: 'sw-detail' },
+                  h('div', { className: 'sw-empty' }, h('span', { style: { fontWeight: 600 } }, t('app.title')), h('span', {}, message)),
+                ),
+              )
+            }
+            return this.props.children
+          }
+        }
+
+        function SafePanel() {
+          return h(PanelBoundary, null, h(RadarPage))
+        }
+
+        ctx.slots.inject('sidebar.panellist', () =>
+          ctx.slots.register(
+            {
+              name: 'sidebar.panellist',
+              id: 'stock-watch',
+              order: 20,
+              label: () => t('nav.label'),
+            },
+            SidebarIcon,
+          ),
+        )
+
+        ctx.slots.inject('main', () =>
+          ctx.slots.register(
+            {
+              name: 'main',
+              key: 'stock-watch',
+            },
+            SafePanel,
+          ),
+        )
+      },
+    }
+  },
+})
