@@ -733,8 +733,6 @@ export function apply(ctx) {
         const boards = Array.isArray(boardResult.boards) ? boardResult.boards : []
         const industry = boards.find((board) => board.kind === 'industry') || boards[0] || null
 
-        const newsKey = `news:${stock.code}`
-
         const [industryBars, peerResult, newsResult] = await Promise.all([
           industry
             ? cached(`bkline:${industry.code}`, BOARD_TTL, () => sources.klineSecid(`90.${industry.code}`, 8)).catch(
