@@ -6,3 +6,5 @@ uploads/
 reports/
 state.json
 state.corrupt-*.json
+dist/
+*.tgz

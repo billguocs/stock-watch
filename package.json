@@ -4,6 +4,30 @@
   "private": true,
   "type": "module",
   "description": "个股雷达：自选 A股/ETF/港股、行情与建议、定时任务、异动监控、推送与复盘；多数据源自动切换。",
+  "keywords": [
+    "dsh",
+    "dsh-plugin",
+    "deepseek-harness",
+    "cordis",
+    "stock-watch"
+  ],
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/billguocs/stock-watch.git"
+  },
+  "homepage": "https://github.com/billguocs/stock-watch#readme",
+  "bugs": {
+    "url": "https://github.com/billguocs/stock-watch/issues"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "verify": "node scripts/verify-plugin.mjs",
+    "verify:pack": "node scripts/verify-plugin.mjs --pack",
+    "test": "node --test test/*.test.mjs",
+    "ci": "npm run verify:pack && npm test"
+  },
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",

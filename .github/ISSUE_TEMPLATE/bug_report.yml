@@ -1,0 +1,47 @@
+name: Bug Report
+description: 反馈个股雷达（Stock Radar）插件的问题
+labels:
+  - bug
+body:
+  - type: textarea
+    id: description
+    attributes:
+      label: 问题描述
+      description: 清晰描述遇到的问题以及预期行为。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 复现步骤
+      placeholder: |
+        1. 打开个股雷达面板并进入「...」页签
+        2. 执行「...」操作
+        3. 出现报错或异常表现
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: 影响模块
+      options:
+        - 自选与行情
+        - 定时任务 / 编排（规则集、智能体、输出模板）
+        - 异动监控 / 消息推送
+        - 报告中心 / 复盘审计
+        - 安装 / 热重载（HMR）
+        - 其他
+    validations:
+      required: true
+  - type: input
+    id: env
+    attributes:
+      label: 运行环境
+      description: 操作系统、Node.js 版本、DSH 版本、主数据源（东财/腾讯）
+      placeholder: Windows 11 / Node 22 / DSH x.y.z / 东财
+  - type: textarea
+    id: logs
+    attributes:
+      label: 日志或健康检查输出
+      description: 可附上 `/stock-watch/api/health` 输出或控制台报错（请先脱敏 Webhook 与密钥）。
+      render: text
