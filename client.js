@@ -30,7 +30,9 @@ window.__ModuleLoader__.load({
       'kind.astock': 'A股',
       'kind.etf': 'ETF',
       'kind.hk': '港股',
+      'kind.us': '美股',
       'detail.hkNoConcept': '港股暂无概念板块数据，建议以技术面与恒生科技指数为准。',
+      'detail.usNoConcept': '美股暂无概念板块数据，建议以技术面与纳斯达克指数为准。',
       'sources.title': '数据源',
       'sources.primary': '主源',
       'sources.setPrimary': '设为主源',
@@ -44,7 +46,7 @@ window.__ModuleLoader__.load({
       'import.tab.text': '文本',
       'import.tab.image': '图片',
       'import.tab.json': 'JSON',
-      'import.textPlaceholder': '每行一个代码或名称，也支持逗号/空格分隔\n例如：600519, 588200, 09988',
+      'import.textPlaceholder': '每行一个代码或名称，也支持逗号/空格分隔\n例如：600519, 588200, 09988, AAPL, NVDA',
       'import.imageHint': '拖入或选择截图（PNG/JPG/WebP），自动识别其中代码',
       'import.jsonHint': '选择 WorkBuddy 的「自选股列表.json」或本插件导出的 JSON',
       'import.parse': '解析',
@@ -394,6 +396,9 @@ window.__ModuleLoader__.load({
       'market.hkLabel': '港股情绪',
       'market.hkAbove': '恒科位于 20 日线上方',
       'market.hkBelow': '恒科位于 20 日线下方',
+      'market.usLabel': '美股情绪',
+      'market.usAbove': '纳指位于 20 日线上方',
+      'market.usBelow': '纳指位于 20 日线下方',
       'market.auto': '自动运行',
       'market.autoQuotes': '交易日每 10 分钟',
       'market.autoOff': '已关闭自动刷新',
@@ -534,7 +539,9 @@ window.__ModuleLoader__.load({
       'kind.astock': 'A-share',
       'kind.etf': 'ETF',
       'kind.hk': 'HK',
+      'kind.us': 'US',
       'detail.hkNoConcept': 'Hong Kong boards are unavailable; technicals and HSTECH drive this view.',
+      'detail.usNoConcept': 'US boards are unavailable; technicals and NASDAQ drive this view.',
       'sources.title': 'Data sources',
       'sources.primary': 'Primary',
       'sources.setPrimary': 'Make primary',
@@ -548,7 +555,7 @@ window.__ModuleLoader__.load({
       'import.tab.text': 'Text',
       'import.tab.image': 'Image',
       'import.tab.json': 'JSON',
-      'import.textPlaceholder': 'One code or name per line, or comma separated\ne.g. 600519, 588200, 09988',
+      'import.textPlaceholder': 'One code or name per line, or comma separated\ne.g. 600519, 588200, 09988, AAPL, NVDA',
       'import.imageHint': 'Drop or pick a screenshot (PNG/JPG/WebP); codes are extracted automatically',
       'import.jsonHint': 'Pick a WorkBuddy watchlist JSON or one exported by this plugin',
       'import.parse': 'Parse',
@@ -898,6 +905,9 @@ window.__ModuleLoader__.load({
       'market.hkLabel': 'HK sentiment',
       'market.hkAbove': 'HSTECH above MA20',
       'market.hkBelow': 'HSTECH below MA20',
+      'market.usLabel': 'US sentiment',
+      'market.usAbove': 'IXIC above MA20',
+      'market.usBelow': 'IXIC below MA20',
       'market.auto': 'Auto',
       'market.autoQuotes': 'Prices every 10 min on trading days',
       'market.autoOff': 'Auto refresh off',
@@ -1463,6 +1473,7 @@ window.__ModuleLoader__.load({
     }
 
     function kindLabel(kind, t) {
+      if (kind === 'us') return t('kind.us')
       if (kind === 'hk') return t('kind.hk')
       if (kind === 'etf') return t('kind.etf')
       return t('kind.astock')
@@ -1622,6 +1633,26 @@ window.__ModuleLoader__.load({
               ),
             )
           }
+          if (market.us) {
+            cells.push(
+              h(
+                'div',
+                { className: 'sw-mkt', key: 'sentiment-us' },
+                h('span', { className: 'sw-mkt-label' }, t('market.usLabel')),
+                h(
+                  'span',
+                  { className: 'sw-mkt-value' },
+                  h(
+                    'span',
+                    { className: market.us.score > 0 ? 'sw-up' : market.us.score < 0 ? 'sw-down' : 'sw-flat' },
+                    t(`market.regime.${market.us.regime}`),
+                  ),
+                  h('span', { className: 'sw-mkt-note' }, `${market.us.score > 0 ? '+' : ''}${market.us.score}`),
+                ),
+                h('span', { className: 'sw-mkt-note' }, market.us.aboveMa20 === null ? '—' : t(market.us.aboveMa20 ? 'market.usAbove' : 'market.usBelow')),
+              ),
+            )
+          }
           const quoteTime = props.lastQuoteAt ? new Date(props.lastQuoteAt).toLocaleTimeString() : '—'
           cells.push(
             h(
@@ -1705,8 +1736,8 @@ window.__ModuleLoader__.load({
                 h('span', { className: 'sw-name' }, displayName(stock.name) || stock.code),
                 h('span', { className: 'sw-code' }, stock.code),
                 stock.kind && stock.kind !== 'astock'
-                  ? h(Pill, { className: 'sw-pill-quiet', title: stock.kind === 'hk' ? 'T+0' : 'T+1' },
-                      `${kindLabel(stock.kind, t)}${stock.kind === 'hk' ? ' · T+0' : ''}`)
+                  ? h(Pill, { className: 'sw-pill-quiet', title: stock.kind === 'hk' || stock.kind === 'us' ? 'T+0' : 'T+1' },
+                      `${kindLabel(stock.kind, t)}${stock.kind === 'hk' || stock.kind === 'us' ? ' · T+0' : ''}`)
                   : null,
                 quote.state === 'preopen' ? h(Pill, { className: 'sw-pill-warn' }, t('quote.preopen')) : null,
                 quote.state === 'suspended' ? h(Pill, { className: 'sw-pill-warn' }, t('quote.suspended')) : null,
