@@ -38,9 +38,9 @@ export const inject = ['webServer']
 
 const API_PREFIX = '/stock-watch/api'
 const MAX_STOCKS = 50
-const KLINE_TTL = 10 * 60_000
-const BOARD_TTL = 10 * 60_000
-const NEWS_TTL = 30 * 60_000
+const KLINE_TTL = 20 * 60_000
+const BOARD_TTL = 20 * 60_000
+const NEWS_TTL = 60 * 60_000
 const QUOTE_TTL = 25_000
 const TICK_MS = 30_000
 
@@ -728,7 +728,9 @@ export function apply(ctx) {
         errors.push(`未获取行情：${quoteResult.missing.join('、')}`)
       }
 
-      await mapLimit(list, 3, async (stock) => {
+      await mapLimit(list, 2, async (stock) => {
+        // Pace requests so a full scan never bursts the public endpoints.
+        await new Promise((resolve) => setTimeout(resolve, 120))
         const raw = quoteResult.quotes.get(stock.code) || state.snapshots[stock.code]?.quote || null
         const quote = normalizeQuote(raw, stock.kind)
         const klineResult = await cached(`kline:${stock.secid}`, KLINE_TTL, () => sources.kline(stock, 70)).catch(
@@ -742,10 +744,6 @@ export function apply(ctx) {
         const boards = Array.isArray(boardResult.boards) ? boardResult.boards : []
         const industry = boards.find((board) => board.kind === 'industry') || boards[0] || null
 
-        const newsKey = `news:${stock.code}`
-        const newsCached = cache.get(newsKey)
-        const newsCachedAt = newsCached && Date.now() - newsCached.at < NEWS_TTL ? newsCached.at : null
-
         const [industryBars, peerResult, newsResult] = await Promise.all([
           industry
             ? cached(`bkline:${industry.code}`, BOARD_TTL, () => sources.klineSecid(`90.${industry.code}`, 8)).catch(
@@ -758,7 +756,7 @@ export function apply(ctx) {
                 source: null,
               }))
             : Promise.resolve({ peers: [], source: null }),
-          state.settings.newsEnabled && quote
+          state.settings.newsEnabled && quote && options.news === true
             ? cached(`news:${stock.code}`, NEWS_TTL, () => sources.news(quote.name || stock.name, 6)).catch(() => ({
                 news: null,
                 source: null,
@@ -784,7 +782,7 @@ export function apply(ctx) {
           peers,
           industryTrend,
           news: newsResult.news || previous.news || null,
-          newsAt: newsResult.news ? newsCachedAt || Date.now() : previous.newsAt || null,
+          newsAt: newsResult.news ? Date.now() : previous.newsAt || null,
           source: quote?.source || klineResult.source || null,
         }
         snapshot.advice = Market.analyze({
@@ -1442,7 +1440,7 @@ export function apply(ctx) {
       }
       if (route === '/scan' && request.method === 'POST') {
         const body = await readBody(request).catch(() => null)
-        const result = await scanAll('manual', { force: body?.force === true })
+        const result = await scanAll('manual', { force: body?.force === true, news: true })
         if (!result.ok) {
           sendJSON(response, 409, { ok: false, error: result.error })
           return
@@ -1891,10 +1889,15 @@ export function apply(ctx) {
   }, 'stock-watch: tasks')
 
   ctx.effect(() => {
+    const keyMinutes = [580, 630, 790, 870, 940] // 09:40 10:30 13:10 14:30 15:40
     const timer = setInterval(() => {
       const cfg = state.settings.anomaly
       if (!cfg || cfg.enabled === false) return
-      const interval = Math.max(30, cfg.intervalSec || 60) * 1000
+      const now = new Date()
+      const minutes = now.getHours() * 60 + now.getMinutes()
+      const nearKey = keyMinutes.some((mark) => Math.abs(minutes - mark) <= 10)
+      // Poll faster around the key slots, slower (>= 120s) for the rest of the session.
+      const interval = (nearKey ? 60 : Math.max(120, cfg.intervalSec || 90)) * 1000
       if (Date.now() - anomalyMonitor.lastCheckAt() < interval) return
       anomalyMonitor.check().catch(() => {})
     }, 15_000)
@@ -2026,7 +2029,7 @@ export function apply(ctx) {
             : { ok: false, error: result.error }
         }
         if (action === 'scan') {
-          const result = await scanAll('tool', { force: args.force === true })
+          const result = await scanAll('tool', { force: args.force === true, news: true })
           if (!result.ok) return { ok: false, error: result.error }
           return { ok: true, ...describe(), scan: { count: result.count, errors: result.errors, forced: args.force === true } }
         }
