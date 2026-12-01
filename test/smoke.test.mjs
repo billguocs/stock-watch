@@ -5,12 +5,18 @@ import path from 'node:path'
 import test from 'node:test'
 
 import { apply, inject, normalizeQuote } from '../index.js'
+import { isUsMarketOpen, isUsTradingDay } from '../lib/calendar.js'
 import { parseCron, cronMatches, minuteKey } from '../lib/cron.js'
 import { resolveDependencies } from '../lib/deps.js'
+import { inferKind, KINDS } from '../lib/discovery.js'
+import { extractCodes } from '../lib/importer.js'
 import { computeTrend } from '../lib/market.js'
 import { builtinOutputTemplates, previewTemplate } from '../lib/render.js'
+import { inferSecid, parseDecisions } from '../lib/report.js'
+import { reviewRecords } from '../lib/review.js'
 import { builtinRuleSets, evaluateRuleSet, normalizeRuleSet } from '../lib/rules.js'
 import { buildSchedule, describeSchedule, normalizeSchedule } from '../lib/schedule.js'
+import { isUsSecid, tencentSymbol, tencentUsKlineSymbol } from '../lib/sources.js'
 import { defaultState } from '../lib/store.js'
 
 test('cron parser matches expected minutes and builds minuteKey', () => {
@@ -117,6 +123,67 @@ test('defaultState initializes expected collections', () => {
   assert.ok(Array.isArray(state.ruleSets) && state.ruleSets.length > 0)
   assert.ok(Array.isArray(state.agents) && state.agents.length > 0)
   assert.ok(Array.isArray(state.outputTemplates) && state.outputTemplates.length > 0)
+})
+
+test('US stock kind, symbol mapping, calendar, OCR extraction and review benchmark work offline', () => {
+  assert.equal(KINDS.us.t0, true)
+  assert.equal(inferKind({ secid: '105.AAPL' }), 'us')
+  assert.equal(inferKind({ secid: '106.BRK_B' }), 'us')
+  assert.equal(inferKind({ secid: '107.SPY' }), 'us')
+
+  assert.equal(isUsSecid('105.AAPL'), true)
+  assert.equal(isUsSecid('100.IXIC'), true)
+  assert.equal(isUsSecid('116.00700'), false)
+  assert.equal(tencentSymbol('105.AAPL'), 'usAAPL')
+  assert.equal(tencentSymbol('106.BRK_B'), 'usBRK.B')
+  assert.equal(tencentSymbol('100.IXIC'), 'us.IXIC')
+  assert.equal(tencentSymbol('100.SPX'), 'us.INX')
+  assert.equal(tencentUsKlineSymbol('105.AAPL'), 'usAAPL.OQ')
+  assert.equal(tencentUsKlineSymbol('106.BRK_B'), 'usBRK.B.N')
+  assert.equal(tencentUsKlineSymbol('107.SPY'), 'usSPY.AM')
+
+  // 2026-07-06 14:30 UTC = 10:30 EDT (Monday, US market open)
+  assert.equal(isUsTradingDay(new Date('2026-07-06T14:30:00Z')), true)
+  assert.equal(isUsMarketOpen(new Date('2026-07-06T14:30:00Z')), true)
+  // 2026-07-03 14:30 UTC = US Independence Day observed holiday
+  assert.equal(isUsTradingDay(new Date('2026-07-03T14:30:00Z')), false)
+  assert.equal(isUsMarketOpen(new Date('2026-07-03T14:30:00Z')), false)
+  // 2026-07-06 11:00 UTC = 07:00 EDT (pre-open)
+  assert.equal(isUsMarketOpen(new Date('2026-07-06T11:00:00Z')), false)
+
+  const codes = extractCodes('自选 600519 00700 AAPL NVDA BRK.B USD ETF PE')
+  assert.ok(codes.includes('600519'))
+  assert.ok(codes.includes('00700'))
+  assert.ok(codes.includes('AAPL'))
+  assert.ok(codes.includes('NVDA'))
+  assert.ok(codes.includes('BRK.B'))
+  assert.ok(!codes.includes('USD'))
+  assert.ok(!codes.includes('ETF'))
+
+  assert.equal(inferSecid('AAPL', 'us'), '105.AAPL')
+  const parsed = parseDecisions('🟢 苹果 AAPL 230.50 +1.80% · 加仓')
+  assert.equal(parsed.length, 1)
+  assert.equal(parsed[0].code, 'AAPL')
+  assert.equal(parsed[0].action, 'add')
+
+  // US review uses bench.us
+  const reviewed = reviewRecords({
+    records: [
+      { at: Date.parse('2026-06-01T15:00:00Z'), date: '2026-06-01', code: 'AAPL', secid: '105.AAPL', name: '苹果', kind: 'us', action: 'add', price: 100, bench: 20000 },
+    ],
+    barsByCode: new Map([
+      ['105.AAPL', [{ date: '2026-06-01', close: 100 }, { date: '2026-06-02', close: 105 }]],
+    ]),
+    bench: {
+      astock: [],
+      hk: [],
+      us: [{ date: '2026-06-01', close: 20000 }, { date: '2026-06-02', close: 20200 }],
+    },
+    windows: [1],
+  })
+  assert.equal(reviewed.windows[1].judged, 1)
+  assert.equal(reviewed.windows[1].hit, 1)
+  assert.equal(reviewed.records[0].outcomes[1].excess, 4)
 })
 
 test('Host plugin apply() mounts routes, service, agent tool, and cleans up cleanly', async () => {

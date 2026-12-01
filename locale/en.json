@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Stock Radar",
-    "description": "Track A-shares, ETFs and Hong Kong stocks with market and concept trends, peer quotes, news scans, rule-based suggestions, cron scheduling and multi-source failover."
+    "description": "Track A-shares, ETFs, Hong Kong and US stocks with market and concept trends, peer quotes, news scans, rule-based suggestions, cron scheduling and multi-source failover."
   }
 }

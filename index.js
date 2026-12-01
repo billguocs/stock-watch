@@ -29,6 +29,7 @@ import { createAnomalyMonitor } from './lib/anomaly.js'
 import { localDate, reviewRecords } from './lib/review.js'
 import { analyzeRun, summarizeReports } from './lib/report.js'
 import { buildProposal } from './lib/audit.js'
+import { isUsMarketOpen } from './lib/calendar.js'
 import { cronMatches, minuteKey, parseCron } from './lib/cron.js'
 import { createSaver, dataDir, loadState, loadStateFailure } from './lib/store.js'
 import { isLoopback, readBody, sendJSON } from './lib/http.js'
@@ -46,6 +47,7 @@ const TICK_MS = 30_000
 export const SOURCE_LABELS = { eastmoney: '东方财富', tencent: '腾讯行情' }
 
 function inSession(kind, date) {
+  if (kind === 'us') return isUsMarketOpen(date, { bufferMinutes: 10 })
   const day = date.getDay()
   if (day === 0 || day === 6) return false
   const minutes = date.getHours() * 60 + date.getMinutes()
@@ -311,11 +313,16 @@ export function apply(ctx) {
     return market || state.market
   }
 
+  function marketFor(kind) {
+    if (kind === 'us') return state.market?.us
+    if (kind === 'hk') return state.market?.hk
+    return state.market
+  }
+
   function benchmarkFor(kind) {
     if (!state.market) return null
-    const index = (state.market.indices || []).find(
-      (entry) => entry.secid === (kind === 'hk' ? '124.HSTECH' : '1.000001'),
-    )
+    const targetSecid = kind === 'us' ? '100.IXIC' : kind === 'hk' ? '124.HSTECH' : '1.000001'
+    const index = (state.market.indices || []).find((entry) => entry.secid === targetSecid)
     return index ? index.price : null
   }
 
@@ -341,14 +348,15 @@ export function apply(ctx) {
       ).catch(() => ({ bars: [] }))
       barsByCode.set(secid, result.bars || [])
     })
-    const [aBars, hkBars] = await Promise.all([
+    const [aBars, hkBars, usBars] = await Promise.all([
       cached('review:bench:astock', 30 * 60_000, () => sources.klineSecid('1.000001', 120)).catch(() => ({ bars: [] })),
       cached('review:bench:hk', 30 * 60_000, () => sources.klineSecid('124.HSTECH', 120)).catch(() => ({ bars: [] })),
+      cached('review:bench:us', 30 * 60_000, () => sources.klineSecid('100.IXIC', 120)).catch(() => ({ bars: [] })),
     ])
     return reviewRecords({
       records,
       barsByCode,
-      bench: { astock: aBars.bars || [], hk: hkBars.bars || [] },
+      bench: { astock: aBars.bars || [], hk: hkBars.bars || [], us: usBars.bars || [] },
       windows: [1, 3, 5],
     })
   }
@@ -613,7 +621,7 @@ export function apply(ctx) {
       trend: snapshot.trend,
       boards: snapshot.boards,
       peers: snapshot.peers,
-      market: stock.kind === 'hk' ? state.market?.hk : state.market,
+      market: marketFor(stock.kind),
       industryTrend: snapshot.industryTrend,
       news: snapshot.news,
     })
@@ -681,8 +689,11 @@ export function apply(ctx) {
     return { ok: true, updated, targeted: targets.length, errors }
   }
 
-  /** Auto quote refresh window: A-share and HK sessions on weekdays. */
+  /** Auto quote refresh window: A-share, HK, and (when watched) US sessions. */
   function inQuoteWindow(now = new Date()) {
+    if (state.stocks.some((stock) => stock.kind === 'us') && isUsMarketOpen(now, { bufferMinutes: 15 })) {
+      return true
+    }
     const day = now.getDay()
     if (day === 0 || day === 6) return false
     const minutes = now.getHours() * 60 + now.getMinutes()
@@ -739,7 +750,7 @@ export function apply(ctx) {
                 () => ({ bars: [], source: null }),
               )
             : Promise.resolve({ bars: [], source: null }),
-          industry && stock.kind !== 'hk'
+          industry && stock.kind !== 'hk' && stock.kind !== 'us'
             ? cached(`peers:${industry.code}`, BOARD_TTL, () => sources.peers(industry.code, 16)).catch(() => ({
                 peers: [],
                 source: null,
@@ -779,7 +790,7 @@ export function apply(ctx) {
           trend,
           boards,
           peers,
-          market: stock.kind === 'hk' ? state.market?.hk : state.market,
+          market: marketFor(stock.kind),
           industryTrend,
           news: snapshot.news,
         })
@@ -789,7 +800,7 @@ export function apply(ctx) {
           trend,
           boards,
           news: snapshot.news,
-          market: stock.kind === 'hk' ? state.market?.hk : state.market,
+          market: marketFor(stock.kind),
           advice: snapshot.advice,
         })
 
